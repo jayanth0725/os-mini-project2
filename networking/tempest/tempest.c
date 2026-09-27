@@ -2,7 +2,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <time.h>
 #include "client.h"
+#include "http.h"
+
+#define TIMEOUT_SECONDS 10
 
 int main(int argc, char *argv[]){
     // Check for correct argument count
@@ -10,13 +14,17 @@ int main(int argc, char *argv[]){
         fprintf(stderr, "tempest: invalid location\n");
         exit(EXIT_FAILURE);
     }
-    
+
     if (argc > 3 || (argc == 3 && strcmp(argv[2], "--raw") != 0)) {
         fprintf(stderr, "tempest: too many arguments\n");
         exit(EXIT_FAILURE);
     }
 
-    int sockfd;
+    // Set timeout for the entire request lifecycle
+    struct timespec timeout;
+    clock_gettime(CLOCK_MONOTONIC, &timeout);
+    timeout.tv_sec += TIMEOUT_SECONDS;
+
     struct addrinfo *result = NULL;
 
     // Resolve wttr.is
@@ -24,15 +32,27 @@ int main(int argc, char *argv[]){
         exit(EXIT_FAILURE);
     }
 
-    sockfd = connect_to_host(result);
-
+    int sockfd = connect_to_host(result, &timeout);
     freeaddrinfo(result); // Finished with this structure
 
     if (sockfd < 0) {
         exit(EXIT_FAILURE);
     }
 
+    char *request = build_http_request("wttr.is", argv[1]);
+    if (!request) {
+        close(sockfd);
+        return EXIT_FAILURE;
+    }
+
+    if (sendall(sockfd, request, strlen(request), &timeout) != 0) {
+        free(request);
+        close(sockfd);
+        return EXIT_FAILURE;
+    }
+
+    free(request);
     close(sockfd);
     
-    return 0;
+    return EXIT_SUCCESS;
 }
