@@ -180,3 +180,87 @@ int sendall(int sockfd, const char *buffer, size_t len, const struct timespec *t
     return 0;
 }
 
+char *recv_response(int sockfd, const struct timespec *timeout) {
+    size_t capacity = 4096;
+    size_t total_received = 0;
+    char *buffer = malloc(capacity);
+    if (!buffer) {
+        perror("tempest: malloc");
+        return NULL;
+    }
+
+    while (1) {
+        int timeout_ms = get_remaining_ms(timeout);
+        if (timeout_ms <= 0) {
+            fprintf(stderr, "tempest: connection timed out\n");
+            free(buffer);
+            return NULL;
+        }
+
+        struct pollfd pfd = {
+            .fd = sockfd,
+            .events = POLLIN,
+            .revents = 0
+        };
+
+        int poll_result = poll(&pfd, 1, timeout_ms);
+        if (poll_result == 0) {
+            fprintf(stderr, "tempest: connection timed out\n");
+            free(buffer);
+            return NULL;
+        }
+
+        if (poll_result < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            perror("tempest: poll");
+            free(buffer);
+            return NULL;
+        }
+
+        if (pfd.revents & (POLLERR | POLLNVAL)) {
+            fprintf(stderr, "tempest: socket error during receive\n");
+            free(buffer);
+            return NULL;
+        }
+
+        if (pfd.revents & (POLLIN | POLLHUP)) {
+            // Ensure capacity for at least 1024 bytes plus null-terminator
+            if (total_received + 1024 + 1 > capacity) {
+                size_t new_capacity = capacity * 2;
+                char *new_buffer = realloc(buffer, new_capacity);
+                if (!new_buffer) {
+                    perror("tempest: realloc");
+                    free(buffer);
+                    return NULL;
+                }
+
+                buffer = new_buffer;
+                capacity = new_capacity;
+            }
+
+            ssize_t n = recv(sockfd, buffer + total_received, capacity - total_received - 1, 0);
+            if (n < 0) {
+                if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+                    continue;
+                }
+
+                perror("tempest: recv");
+                free(buffer);
+                return NULL;
+            }
+
+            if (n == 0) {
+                // Server closed connection (EOF)
+                break;
+            }
+
+            total_received += (size_t)n;
+        }
+    }
+
+    buffer[total_received] = '\0';
+    return buffer;
+}
+

@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdbool.h>
 #include <unistd.h>
 #include <time.h>
 #include "client.h"
@@ -15,7 +16,17 @@ int main(int argc, char *argv[]){
         exit(EXIT_FAILURE);
     }
 
-    if (argc > 3 || (argc == 3 && strcmp(argv[2], "--raw") != 0)) {
+    bool raw_flag = false;
+    if(argc == 3) {
+        if (strcmp(argv[2], "--raw") == 0) {
+            raw_flag = true;
+        }
+        else {
+            fprintf(stderr, "tempest: too many arguments\n");
+            exit(EXIT_FAILURE);
+        }
+    }
+    else if (argc > 3) {
         fprintf(stderr, "tempest: too many arguments\n");
         exit(EXIT_FAILURE);
     }
@@ -51,8 +62,18 @@ int main(int argc, char *argv[]){
         return EXIT_FAILURE;
     }
 
-    free(request);
+    char *response = recv_response(sockfd, &timeout);
     close(sockfd);
+
+    if (!response) {
+        free(request);
+        exit(EXIT_FAILURE);
+    }
+
+    int status = parse_and_print_response(request, response, raw_flag);
+
+    free(request);
+    free(response);
     
-    return EXIT_SUCCESS;
+    return (status == 0) ? EXIT_SUCCESS : EXIT_FAILURE;
 }
