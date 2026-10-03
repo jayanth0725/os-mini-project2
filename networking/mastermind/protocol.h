@@ -13,6 +13,10 @@
 #define MAX_NAME_LEN 32
 #define MAX_PEERS 64
 
+#define MSG_CHALLENGE "CHALLENGE\n"
+#define MSG_ACCEPT "ACCEPT\n"
+#define MSG_REJECT "REJECT\n"
+
 // Broadcast packet structure (4-byte magic, player name, listening port)
 struct __attribute__((packed)) mm_broadcast_pkt {
     char magic[MM_MAGIC_LEN];
