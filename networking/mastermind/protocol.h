@@ -2,6 +2,7 @@
 #define PROTOCOL_H
 
 #include <stdint.h>
+#include <time.h>
 #include <netinet/in.h>
 
 #define MM_MAGIC "MMND"

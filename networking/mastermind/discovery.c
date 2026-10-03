@@ -3,12 +3,15 @@
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
-#include <arpa/inet.h>
-#include <sys/socket.h>
 #include <time.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include "discovery.h"
+#include "protocol.h"
 
 static struct peer_info peer_table[MAX_PEERS];
+
 static int peer_count = 0;
 
 int discovery_init(uint16_t broadcast_port) {

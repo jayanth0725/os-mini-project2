@@ -1,232 +1,16 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
 #include <poll.h>
-#include <time.h>
-#include <termios.h>
-#include <arpa/inet.h>
 #include <sys/socket.h>
-#include <sys/time.h>
+#include <netinet/in.h>
 #include "protocol.h"
 #include "discovery.h"
-
-#define MAX_PORT_BIND_ATTEMPTS 100
-
-static struct termios orig_termios;
-static int term_is_raw = 0;
-
-static void reset_terminal_mode(void) {
-    if (term_is_raw) {
-        tcsetattr(STDIN_FILENO, TCSANOW, &orig_termios);
-        tcflush(STDIN_FILENO, TCIFLUSH);
-        term_is_raw = 0;
-    }
-}
-
-static void set_raw_noncanonical_mode(void) {
-    if (tcgetattr(STDIN_FILENO, &orig_termios) < 0) {
-        perror("tcgetattr");
-        return;
-    }
-    atexit(reset_terminal_mode);
-
-    struct termios raw = orig_termios;
-    // Disable canonical mode and echo so characters are handled immediately
-    raw.c_lflag &= ~(ICANON | ECHO);
-    raw.c_cc[VMIN] = 1;
-    raw.c_cc[VTIME] = 0;
-
-    if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) < 0) {
-        perror("tcsetattr");
-        return;
-    }
-
-    term_is_raw = 1;
-}
-
-static double get_monotonic_time(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
-}
-
-// Binds TCP listen socket, incrementing port if EADDRINUSE is encountered
-static int setup_tcp_listener(uint16_t *port_out) {
-    int sock = socket(AF_INET, SOCK_STREAM, 0);
-    if (sock < 0) {
-        perror("tcp socket");
-        return -1;
-    }
-
-    int opt = 1;
-    if (setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) < 0) {
-        perror("setsockopt SO_REUSEADDR");
-        close(sock);
-        return -1;
-    }
-
-    uint16_t port = *port_out;
-    for (int attempt = 0; attempt < MAX_PORT_BIND_ATTEMPTS; attempt++, port++) {
-        struct sockaddr_in addr;
-        memset(&addr, 0, sizeof(addr));
-        addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = htonl(INADDR_ANY);
-        addr.sin_port = htons(port);
-
-        if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
-            if (listen(sock, 5) < 0) {
-                perror("tcp listen");
-                close(sock);
-                return -1;
-            }
-            *port_out = port;
-            return sock;
-        }
-
-        if (errno != EADDRINUSE) {
-            perror("tcp bind");
-            close(sock);
-            return -1;
-        }
-    }
-
-    fprintf(stderr, "Failed to bind TCP listen socket after %d attempts\n", MAX_PORT_BIND_ATTEMPTS);
-    close(sock);
-    return -1;
-}
-
-// Initiates challenge to peer. Returns persistent game socket or -1.
-static int initiate_challenge(const struct peer_info *peer) {
-    reset_terminal_mode(); // Restore standard terminal for direct interaction
-    printf("\nConnecting to %s at %s:%u...\n", peer->name, peer->ip, peer->port);
-
-    int sock = socket(AF_INET, SOCK_STREAM, 0);
-    if (sock < 0) {
-        perror("socket");
-        set_raw_noncanonical_mode();
-        return -1;
-    }
-
-    struct sockaddr_in saddr;
-    memset(&saddr, 0, sizeof(saddr));
-    saddr.sin_family = AF_INET;
-    saddr.sin_port = htons(peer->port);
-    if (inet_pton(AF_INET, peer->ip, &saddr.sin_addr) <= 0) {
-        perror("inet_pton");
-        close(sock);
-        set_raw_noncanonical_mode();
-        return -1;
-    }
-
-    if (connect(sock, (struct sockaddr *)&saddr, sizeof(saddr)) < 0) {
-        perror("connect failed");
-        close(sock);
-        set_raw_noncanonical_mode();
-        return -1;
-    }
-
-    // Send challenge verb
-    if (send(sock, MSG_CHALLENGE, strlen(MSG_CHALLENGE), 0) < 0) {
-        perror("send challenge");
-        close(sock);
-        set_raw_noncanonical_mode();
-        return -1;
-    }
-
-    // Set a 10-second receive timeout for the challenge reply
-    struct timeval tv;
-    tv.tv_sec = 10;
-    tv.tv_usec = 0;
-    if (setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) < 0) {
-        perror("setsockopt SO_RCVTIMEO");
-    }
-
-    printf("Challenge sent! Waiting for %s to respond...\n", peer->name);
-    char resp[64];
-    ssize_t n = recv(sock, resp, sizeof(resp) - 1, 0);
-    if (n <= 0) {
-        if (n < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                printf("Challenge timed out: %s did not respond.\n", peer->name);
-            }
-            else {
-                perror("recv challenge response");
-            }
-        }
-        else {
-            printf("Challenge rejected or peer disconnected.\n");
-        }
-
-        close(sock);
-        sleep(2);
-        set_raw_noncanonical_mode();
-        return -1;
-    }
-
-    resp[n] = '\0';
-    if(strncmp(resp, MSG_ACCEPT, strlen(MSG_ACCEPT)) == 0) {
-        printf("%s ACCEPTED your challenge! You are the Mastermind.\n", peer->name);
-        return sock; // Leave terminal in normal canonical mode for game inputs
-    }
-    else {
-        printf("%s REJECTED your challenge.\n", peer->name);
-        close(sock);
-        sleep(2);
-        set_raw_noncanonical_mode();
-        return -1;
-    }
-}
-
-// Handles incoming challenge. Returns persistent game socket or -1.
-static int handle_incoming_challenge(int peer_fd) {
-    reset_terminal_mode();
-    char buffer[64];
-    ssize_t n = recv(peer_fd, buffer, sizeof(buffer) - 1, 0);
-    if (n <= 0) {
-        if (n < 0) {
-            perror("recv inbound challenge");
-            close(peer_fd);
-            set_raw_noncanonical_mode();
-            return -1;
-        }
-    }
-
-    if (strncmp(buffer, MSG_CHALLENGE, strlen(MSG_CHALLENGE)) != 0) {
-        fprintf(stderr, "Received invalid handshake packet\n");
-        close(peer_fd);
-        set_raw_noncanonical_mode();
-        return -1;
-    }
-
-    printf("\n\nYou have received a game challenge! Accept? (yes/no): ");
-    fflush(stdout);
-
-    char ans[32];
-    if (fgets(ans, sizeof(ans), stdin)) {
-        ans[strcspn(ans, "\r\n")] = '\0';
-        if (strcmp(ans, "yes") == 0 || strcmp(ans, "y") == 0) {
-            if (send(peer_fd, MSG_ACCEPT, strlen(MSG_ACCEPT), 0) < 0) {
-                perror("send accept");
-                close(peer_fd);
-                set_raw_noncanonical_mode();
-                return -1;
-            }
-
-            printf("You accepted! You are the Codebreaker.\n");
-            return peer_fd; // Leave normal terminal mode for guessing rounds
-        }
-    }
-
-    if (send(peer_fd, MSG_REJECT, strlen(MSG_REJECT), 0) < 0) {
-        perror("send reject");
-    }
-
-    close(peer_fd);
-    set_raw_noncanonical_mode();
-    return -1;
-}
+#include "terminal.h"
+#include "challenge.h"
 
 int main(int argc, char *argv[]) {
     char player_name[MAX_NAME_LEN];
@@ -253,7 +37,7 @@ int main(int argc, char *argv[]) {
         return EXIT_FAILURE;
     }
 
-    set_raw_noncanonical_mode();
+    terminal_set_raw_mode();
 
     char input_buffer[128] = {0};
     int input_len = 0;
@@ -369,7 +153,7 @@ int main(int argc, char *argv[]) {
                     }
                 }
                 else if (strcmp(input_buffer, "quit") == 0) {
-                    reset_terminal_mode();
+                    terminal_reset_mode();
                     close(discovery_sock);
                     close(tcp_listen_sock);
                     return EXIT_SUCCESS;
