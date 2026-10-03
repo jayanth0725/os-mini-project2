@@ -4,6 +4,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
+#include <poll.h>
+#include <ctype.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <netinet/in.h>
@@ -139,41 +141,119 @@ int initiate_challenge(const struct peer_info *peer) {
 }
 
 int handle_incoming_challenge(int peer_fd) {
-    terminal_reset_mode();
+    // Keep terminal in raw mode while capturing user input interactively
+
+    // Read the incoming challenge packet
     char buffer[64];
     ssize_t n = recv(peer_fd, buffer, sizeof(buffer) - 1, 0);
     if (n <= 0) {
         if (n < 0) {
             perror("recv inbound challenge");
-            close(peer_fd);
-            terminal_set_raw_mode();
-            return -1;
         }
+        close(peer_fd);
+        return -1;
     }
 
+    buffer[n] = '\0';
     if (strncmp(buffer, MSG_CHALLENGE, strlen(MSG_CHALLENGE)) != 0) {
         fprintf(stderr, "Received invalid handshake packet\n");
         close(peer_fd);
-        terminal_set_raw_mode();
         return -1;
     }
 
     printf("\n\nYou have received a game challenge! Accept? (yes/no): ");
     fflush(stdout);
 
+    // Monitor both stdin and peer_fd with a 10-second timeout matching the challenger
+    struct pollfd pfds[2];
+    pfds[0].fd = STDIN_FILENO;
+    pfds[0].events = POLLIN;
+
+    pfds[1].fd = peer_fd;
+    pfds[1].events = POLLIN;
+
     char ans[32];
-    if (fgets(ans, sizeof(ans), stdin)) {
-        ans[strcspn(ans, "\r\n")] = '\0';
-        if (strcmp(ans, "yes") == 0 || strcmp(ans, "y") == 0) {
-            if (send(peer_fd, MSG_ACCEPT, strlen(MSG_ACCEPT), 0) < 0) {
-                perror("send accept");
+    int ans_len = 0;
+    double start_time = get_monotonic_time();
+
+    while (1) {
+        double elapsed = get_monotonic_time() - start_time;
+        int remaining_ms = (int)((10.0 - elapsed) * 1000.0);
+        if (remaining_ms <= 0) {
+            printf("\nChallenge timed out waiting for input.\n");
+            break;
+        }
+
+        int ret = poll(pfds, 2, remaining_ms);
+        if (ret < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            perror("poll challenge prompt");
+            break;
+        }
+
+        if (ret == 0) {
+            printf("\nChallenge timed out.\n");
+            break;
+        }
+
+        // Check if the challenger disconnected or timed out (POLLHUP, POLLERR, or POLLIN returning 0)
+        if (pfds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
+            char peek_buffer[8];
+            ssize_t peek_bytes = recv(peer_fd, peek_buffer, sizeof(peek_buffer), MSG_PEEK | MSG_DONTWAIT);
+            if (peek_bytes <= 0) {
+                printf("\nChallenger disconnected or cancelled the request.\n");
                 close(peer_fd);
-                terminal_set_raw_mode();
+                sleep(1);
                 return -1;
             }
+        }
 
-            printf("You accepted! You are the Codebreaker.\n");
-            return peer_fd; // Leave normal terminal mode for guessing rounds
+        // Handle user keyboard response
+        if (pfds[0].revents & POLLIN) {
+            char ch;
+            ssize_t b = read(STDIN_FILENO, &ch, 1);
+            if (b <= 0) {
+                break;
+            }
+
+            if (ch == '\n' || ch == '\r') {
+                ans[ans_len] = '\0';
+                putchar('\n');
+                fflush(stdout);
+
+                for (int i = 0; ans[i]; i++) {
+                    ans[i] = (char)tolower((unsigned char)ans[i]);
+                }
+
+                if (strcmp(ans, "yes") == 0 || strcmp(ans, "y") == 0) {
+                    if (send(peer_fd, MSG_ACCEPT, strlen(MSG_ACCEPT), 0) < 0) {
+                        perror("send accept");
+                        close(peer_fd);
+                        return -1;
+                    }
+
+                    printf("You accepted! You are the Codebreaker.\n");
+                    // Restore standard canonical mode now that the game begins
+                    terminal_reset_mode();
+                    return peer_fd;
+                }
+
+                break;
+            }
+            else if (ch == 127 || ch == '\b') {
+                if (ans_len > 0) {
+                    ans_len--;
+                    printf("\b \b");
+                    fflush(stdout);
+                }
+            }
+            else if (ans_len < (int) sizeof(ans) - 1 && ch >= 32 && ch <= 126) {
+                ans[ans_len++] = ch;
+                putchar(ch);
+                fflush(stdout);
+            }
         }
     }
 
@@ -181,7 +261,8 @@ int handle_incoming_challenge(int peer_fd) {
         perror("send reject");
     }
 
+    // Stays in raw mode so discovery returns seamlessly without extra transitions
     close(peer_fd);
-    terminal_set_raw_mode();
+    sleep(1);
     return -1;
 }
