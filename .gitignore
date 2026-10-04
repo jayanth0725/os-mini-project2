@@ -23,4 +23,4 @@ compile_commands.json
 courseid_*_participants.csv
 
 # VS Code settings folder
-.vscode/
+.vscode/osn-mp2-*.md
