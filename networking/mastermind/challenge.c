@@ -121,7 +121,6 @@ int initiate_challenge(const struct peer_info *peer) {
         }
 
         close(sock);
-        sleep(2);
         terminal_set_raw_mode();
         return -1;
     }
@@ -129,18 +128,24 @@ int initiate_challenge(const struct peer_info *peer) {
     resp[n] = '\0';
     if(strncmp(resp, MSG_ACCEPT, strlen(MSG_ACCEPT)) == 0) {
         printf("%s ACCEPTED your challenge! You are the Mastermind.\n", peer->name);
+
+        // Reset receive timeout to infinite so gameplay guesses aren't prematurely timed out
+        struct timeval zero_tv = {0, 0};
+        if (setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &zero_tv, sizeof(zero_tv)) < 0) {
+            perror("setsockopt reset SO_RCVTIMEO");
+        }
+
         return sock; // Leave terminal in normal canonical mode for game inputs
     }
     else {
         printf("%s REJECTED your challenge.\n", peer->name);
         close(sock);
-        sleep(2);
         terminal_set_raw_mode();
         return -1;
     }
 }
 
-int handle_incoming_challenge(int peer_fd) {
+int handle_incoming_challenge(int peer_fd, const char *peer_ip, char *peer_name_out, size_t name_out_size) {
     // Keep terminal in raw mode while capturing user input interactively
 
     // Read the incoming challenge packet
@@ -161,7 +166,22 @@ int handle_incoming_challenge(int peer_fd) {
         return -1;
     }
 
-    printf("\n\nYou have received a game challenge! Accept? (yes/no): ");
+    // Attempt to resolve the challenger's display name from discovery table
+    char challenger_name[MAX_NAME_LEN] = "Opponent";
+    int count = discovery_get_peer_count();
+    for (int i = 0; i < count; i++) {
+        const struct peer_info *p = discovery_get_peer(i);
+        if (p && strcmp(p->ip, peer_ip) == 0) {
+            snprintf(challenger_name, sizeof(challenger_name), "%s", p->name);
+            break;
+        }
+    }
+
+    if (peer_name_out && name_out_size > 0) {
+        snprintf(peer_name_out, name_out_size, "%s", challenger_name);
+    }
+
+    printf("\n\nYou have received a game challenge from %s! Accept? (yes/no): ", challenger_name);
     fflush(stdout);
 
     // Monitor both stdin and peer_fd with a 10-second timeout matching the challenger

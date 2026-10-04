@@ -3,11 +3,18 @@
 #include <unistd.h>
 #include <termios.h>
 #include <time.h>
+#include <signal.h>
 #include "terminal.h"
 
 static struct termios orig_termios;
 
 static int term_is_raw = 0;
+
+static void terminal_signal_handler(int sig) {
+    (void)sig;
+    terminal_reset_mode();
+    _exit(EXIT_SUCCESS);
+}
 
 void terminal_reset_mode(void) {
     if (term_is_raw) {
@@ -23,6 +30,15 @@ void terminal_set_raw_mode(void) {
         return;
     }
     atexit(terminal_reset_mode);
+
+    // Trap interrupt and termination signals to prevent leaving the terminal in raw mode
+    struct sigaction sa;
+    sigempty(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sa.sa_handler = terminal_signal_handler;
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGQUIT, &sa, NULL);
 
     struct termios raw = orig_termios;
     // Disable canonical mode and echo so characters are handled immediately

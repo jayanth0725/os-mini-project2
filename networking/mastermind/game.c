@@ -4,6 +4,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <poll.h>
+#include <termios.h>
 #include <sys/socket.h>
 #include "game.h"
 
@@ -229,6 +230,8 @@ static void get_valid_sequence(const char *prompt, char *out_seq) {
     while (1) {
         printf("%s", prompt);
         fflush(stdout);
+        tcflush(STDIN_FILENO, TCIFLUSH);
+
         if (!fgets(line, sizeof(line), stdin)) {
             continue;
         }
@@ -253,6 +256,7 @@ static void get_valid_feedback(const char *secret, const char *guess, char *out_
     while (1) {
         printf("Enter 5-character feedback (x, o, -) [Suggested: %s]: ", expected);
         fflush(stdout);
+        tcflush(STDIN_FILENO, TCIFLUSH);
 
         if (!fgets(line, sizeof(line), stdin)) {
             continue;
@@ -383,6 +387,7 @@ game_result_t play_as_mastermind(int game_sock, const char *peer_name) {
     char end_msg[32];
     snprintf(end_msg, sizeof(end_msg), "%s\n", secret);
     send_all (game_sock, end_msg, strlen(end_msg));
+    shutdown(game_sock, SHUT_WR);
 
     if (game_won) {
         printf("\nGame Over: %s cracked the code in %d attempts!\n", peer_name, board.round_count);
