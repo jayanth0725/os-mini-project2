@@ -6,6 +6,14 @@
 #define SEQUENCE_LEN 5
 #define MAX_ROUNDS 12
 
+// Status codes returned by gameplay functions
+typedef enum {
+    GAME_RESULT_VICTORY,        // Codebreaker found the sequence
+    GAME_RESULT_DEFEAT,         // 12 rounds exhausted without discovering sequence
+    GAME_RESULT_DISCONNECT,     // Peer disconnected / socket closed unexpectedly 
+    GAME_RESULT_ERROR           // Fatal system or socket error   
+} game_result_t;
+
 // Each round records the 5-digit guess and the 5-character feedback
 struct round_entry {
     char guess[SEQUENCE_LEN + 1];
@@ -35,7 +43,13 @@ void game_compute_feedback(const char *secret, const char *guess, char *feedback
 // Checks if the given feedback string matches all correct digits ('x')
 bool game_is_winning_feedback(const char *feedback);
 
-// Renders the board with ANSI coloured pegs ('x': green, 'o': Yellow, '-': Red)
+// Renders the board with ANSI coloured pegs ('x': Green, 'o': Yellow, '-': Red)
 void game_render_board(const struct game_board *board);
+
+// Mastermind: sets secret code, receives quesses, returns feedback, reveals secret upon finish
+game_result_t play_as_mastermind(int game_sock, const char *peer_name);
+
+// Codebreaker: display blank board, inputs guesses, receives feedback, reveals secret upon finish
+game_result_t play_as_codebreaker(int game_sock, const char *peer_name);
 
 #endif
