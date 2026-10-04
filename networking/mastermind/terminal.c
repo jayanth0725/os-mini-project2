@@ -33,7 +33,7 @@ void terminal_set_raw_mode(void) {
 
     // Trap interrupt and termination signals to prevent leaving the terminal in raw mode
     struct sigaction sa;
-    sigempty(&sa.sa_mask);
+    sigemptyset(&sa.sa_mask);
     sa.sa_flags = 0;
     sa.sa_handler = terminal_signal_handler;
     sigaction(SIGINT, &sa, NULL);
