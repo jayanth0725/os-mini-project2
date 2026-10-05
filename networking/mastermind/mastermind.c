@@ -12,7 +12,7 @@
 #include "discovery.h"
 #include "terminal.h"
 #include "challenge.h"
-#include "game.h"
+#include "session.h"
 
 int main(int argc, char *argv[]) {
     char player_name[MAX_NAME_LEN];
