@@ -1,0 +1,262 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+#include <unistd.h>
+#include <errno.h>
+#include <poll.h>
+#include <ctype.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include "protocol.h"
+#include "discovery.h"
+#include "terminal.h"
+#include "challenge_udp.h"
+
+int setup_udp_listener(uint16_t *port_out) {
+    int sock = socket(AF_INET, SOCK_DGRAM, 0);
+    if (sock < 0) {
+        perror("udp socket");
+        return -1;
+    }
+
+    int opt = 1;
+    if (setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) < 0) {
+        perror("setsockopt SO_REUSEADDR");
+        close(sock);
+        return -1;
+    }
+
+    // Try successive ports if the chosen port is already occupied
+    uint16_t port = *port_out;
+    for (int attempt = 0; attempt < MAX_PORT_BIND_ATTEMPTS; attempt++, port++) {
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_ANY);
+        addr.sin_port = htons(port);
+
+        if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+            *port_out = port;
+            return sock;
+        }
+
+        if (errno != EADDRINUSE) {
+            perror("udp bind");
+            close(sock);
+            return -1;
+        }
+    }
+
+    fprintf(stderr, "Failed to bind UDP listen socket after %d attempts\n", MAX_PORT_BIND_ATTEMPTS);
+    close(sock);
+    return -1;
+}
+
+int initiate_challenge_udp(const struct peer_info *peer) {
+    terminal_reset_mode();
+    printf("\n[Cost-Cutting UDP] Connecting to %s at %s:%u...\n", peer->name, peer->ip, peer->port);
+
+    int sock = socket(AF_INET, SOCK_DGRAM, 0);
+    if (sock < 0) {
+        perror("udp socket");
+        terminal_set_raw_mode();
+        return -1;
+    }
+
+    struct sockaddr_in peer_addr;
+    memset(&peer_addr, 0, sizeof(peer_addr));
+    peer_addr.sin_family = AF_INET;
+    peer_addr.sin_port = htons(peer->port);
+    if (inet_pton(AF_INET, peer->ip, &peer_addr.sin_addr) <= 0) {
+        perror("inet_pton");
+        close(sock);
+        terminal_set_raw_mode();
+        return -1;
+    }
+
+    // Send challenge request to peer's listening UDP port
+    if (sendto(sock, MSG_CHALLENGE, strlen(MSG_CHALLENGE), 0, (struct sockaddr *)&peer_addr, sizeof(peer_addr)) < 0) {
+        perror("sendto challenge");
+        close(sock);
+        terminal_set_raw_mode();
+        return -1;
+    }
+
+    printf("Challenge sent! Waiting for %s to respond...\n", peer->name);
+
+    // Wait for up to 10 seconds for the opponent's reply
+    struct pollfd pfd = {
+        .fd = sock,
+        .events = POLLIN,
+        .revents = 0
+    };
+    int result = poll(&pfd, 1, 10000);
+
+    if (result <= 0) {
+        if (result == 0) {
+            printf("Challenge timed out: %s did not respond.\n", peer->name);
+        }
+        else {
+            perror("poll challenge reply");
+        }
+        
+        close(sock);
+        terminal_set_raw_mode();
+        return -1;
+    }
+
+    // Read acceptance/rejection message and capture their active sending address
+    struct sockaddr_in reply_addr;
+    socklen_t reply_len = sizeof(reply_addr);
+    char resp[64];
+    ssize_t n = recvfrom(sock, resp, sizeof(resp) -1, 0, (struct sockaddr *)&reply_addr, &reply_len);
+    if (n <= 0) {
+        printf("Challenge rejected or peer unreachable.\n");
+        close(sock);
+        terminal_set_raw_mode();
+        return -1;
+    }
+
+    resp[n] ='\0';
+    if (strncmp(resp, MSG_ACCEPT, strlen(MSG_ACCEPT)) == 0) {
+        printf("%s ACCEPTED your challenge! You are the Mastermind.\n", peer->name);
+
+        // Lock socket destination to peer's game address for bidirectional communication
+        if (connect(sock, (struct sockaddr *)&reply_addr, reply_len) < 0) {
+            perror("udp connect to peer");
+            close(sock);
+            terminal_set_raw_mode();
+            return -1;
+        }
+
+        return sock;
+    }
+    else {
+        printf("%s REJECTED you challenge.\n", peer->name);
+        close(sock);
+        terminal_set_raw_mode();
+        return -1;
+    }
+}
+
+int handle_incoming_challenge_udp(int udp_listen_sock, char *peer_name_out, size_t name_out_size) {
+    struct sockaddr_in client_addr;
+    socklen_t client_len = sizeof(client_addr);
+    char buffer[64];
+
+    // Read datagram from listening socket
+    ssize_t n = recvfrom(udp_listen_sock, buffer, sizeof(buffer) - 1, 0, (struct sockaddr *)&client_addr, &client_len);
+    if (n <= 0) {
+        return -1;
+    }
+    buffer[n] = '\0';
+
+    if (strncmp(buffer, MSG_CHALLENGE, strlen(MSG_CHALLENGE) != 0)) {
+        return -1;
+    }    
+
+    // Identify challenger name by matching sender IP in discovery table
+    char client_ip[INET_ADDRSTRLEN];
+    inet_ntop(AF_INET, &client_addr.sin_addr, client_ip, sizeof(client_ip));
+
+    char challenger_name[MAX_NAME_LEN] = "Opponent";
+    int count = discovery_get_peer_count();
+    for (int i = 0; i < count; i++) {
+        const struct peer_info *peer = discovery_get_peer(i);
+        if (peer && strcmp(peer->ip, client_ip) == 0) {
+            snprintf(challenger_name, sizeof(challenger_name), "%s", peer->name);
+            break;
+        }
+    }
+
+    if (peer_name_out && name_out_size > 0) {
+        snprintf(peer_name_out, name_out_size, "%s", challenger_name);
+    }
+
+    printf("\n\n[Cost-Cutting UDP] You received a challenge from %s! Accept? (yes/no): ", challenger_name);
+    fflush(stdout);
+
+    // Interactive prompt loop with 10-second timeout
+    struct pollfd pfds[1];
+    pfds[0].fd = STDIN_FILENO;
+    pfds[0].events = POLLIN;
+
+    char ans[32];
+    int ans_len = 0;
+    double start_time = get_monotonic_time();
+
+    while (1) {
+        double elapsed = get_monotonic_time() - start_time;
+        int remaining_ms = (int)((10.0 - elapsed) * 1000.0);
+        if (remaining_ms <= 0) {
+            printf("\nChallenge timed out waiting for input.\n");
+            break;
+        }
+
+        int result = poll(pfds, 1, remaining_ms);
+        if (result <= 0) {
+            break;
+        }
+
+        // Process typed user input character-by-character in raw mode
+        if (pfds[0].revents & POLLIN) {
+            char ch;
+            ssize_t b = read(STDIN_FILENO, &ch, 1);
+            if (b <= 0) {
+                break;
+            }
+
+            if (ch == '\n' || ch == '\r') {
+                ans[ans_len] = '\0';
+                putchar('\n');
+                fflush(stdout);
+
+                for (int i = 0; ans[i]; i++) {
+                    ans[i] = (char)tolower((unsigned char)ans[i]);
+                }
+
+                if (strcmp(ans, "yes") == 0 || strcmp(ans, "y") == 0) {
+                    // Create dedicated game socket connected directly to challenger
+                    int game_sock = socket(AF_INET, SOCK_DGRAM, 0);
+                    if (game_sock < 0) {
+                        perror("game_sock socket");
+                        return -1;
+                    }
+
+                    if(connect(game_sock, (struct sockaddr *)&client_addr, client_len) < 0) {
+                        perror("game_sock connect");
+                        close(game_sock);
+                        return -1;
+                    }
+
+                    // Reply ACCEPT from the newly allocated game socket
+                    send(game_sock, MSG_ACCEPT, strlen(MSG_ACCEPT), 0);
+                    printf("You accepted! You are the Codebreaker.\n");
+                    terminal_reset_mode();
+                    return game_sock;
+                }
+
+                break;
+            }
+            else if (ch == 127 || ch == '\b') {
+                if (ans_len > 0) {
+                    ans_len--;
+                    printf("\b \b");
+                    fflush(stdout);
+                }
+            }
+            else if (ans_len < (int)sizeof(ans) - 1 && ch >= 32 && ch <= 126) {
+                ans[ans_len]++;
+                putchar(ch);
+                fflush(stdout);
+            }
+        }
+    }
+
+    // Send rejection back to challenger if rejected or timed out
+    sendto(udp_listen_sock, MSG_REJECT, strlen(MSG_REJECT), 0, (struct sockaddr *)&client_addr, client_len);
+    sleep(1);
+    return -1;
+}
