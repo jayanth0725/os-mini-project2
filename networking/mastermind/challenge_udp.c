@@ -134,7 +134,7 @@ int initiate_challenge_udp(const struct peer_info *peer) {
         return sock;
     }
     else {
-        printf("%s REJECTED you challenge.\n", peer->name);
+        printf("%s REJECTED your challenge.\n", peer->name);
         close(sock);
         terminal_set_raw_mode();
         return -1;
@@ -153,7 +153,7 @@ int handle_incoming_challenge_udp(int udp_listen_sock, char *peer_name_out, size
     }
     buffer[n] = '\0';
 
-    if (strncmp(buffer, MSG_CHALLENGE, strlen(MSG_CHALLENGE) != 0)) {
+    if (strncmp(buffer, MSG_CHALLENGE, strlen(MSG_CHALLENGE)) != 0) {
         return -1;
     }    
 
@@ -248,7 +248,7 @@ int handle_incoming_challenge_udp(int udp_listen_sock, char *peer_name_out, size
                 }
             }
             else if (ans_len < (int)sizeof(ans) - 1 && ch >= 32 && ch <= 126) {
-                ans[ans_len]++;
+                ans[ans_len++] = ch;
                 putchar(ch);
                 fflush(stdout);
             }
@@ -258,5 +258,6 @@ int handle_incoming_challenge_udp(int udp_listen_sock, char *peer_name_out, size
     // Send rejection back to challenger if rejected or timed out
     sendto(udp_listen_sock, MSG_REJECT, strlen(MSG_REJECT), 0, (struct sockaddr *)&client_addr, client_len);
     sleep(1);
+    terminal_set_raw_mode();
     return -1;
 }
