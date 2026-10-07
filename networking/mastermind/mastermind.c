@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdbool.h>
 #include <unistd.h>
 #include <errno.h>
 #include <poll.h>
@@ -12,9 +13,20 @@
 #include "discovery.h"
 #include "terminal.h"
 #include "challenge.h"
+#include "challenge_udp.h"
 #include "session.h"
+#include "transport.h"
 
 int main(int argc, char *argv[]) {
+    // Parse command line arguments for cost-cutting transport mode
+    bool cost_cutting = false;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--cost-cutting") == 0) {
+            cost_cutting = true;
+        }
+    }
+    transport_set_cost_cutting(cost_cutting);
+
     char player_name[MAX_NAME_LEN];
     printf("Enter your player name: ");
 
@@ -27,26 +39,35 @@ int main(int argc, char *argv[]) {
         strcpy(player_name, "Player");
     }
 
+    // Set up match listener: binds raw UDP datagram listener in cost-cutting mode, TCP otherwise
     uint16_t my_listen_port = (uint16_t)(8000 + (getpid() % 1000));
-    int tcp_listen_sock = setup_tcp_listener(&my_listen_port);
-    if (tcp_listen_sock < 0) {
+    int listen_sock = -1;
+
+    if (cost_cutting) {
+        listen_sock = setup_udp_listener(&my_listen_port);
+    }
+    else {
+        listen_sock = setup_tcp_listener(&my_listen_port);
+    }
+
+    if (listen_sock < 0) {
         return EXIT_FAILURE;
     }
 
     int discovery_sock = discovery_init(DEFAULT_BROADCAST_PORT);
     if (discovery_sock < 0) {
-        close(tcp_listen_sock);
+        close(listen_sock);
         return EXIT_FAILURE;
     }
 
-    enum { POLL_DISCOVERY = 0, POLL_TCP, POLL_STDIN, POLL_COUNT };
+    enum { POLL_DISCOVERY = 0, POLL_LISTEN, POLL_STDIN, POLL_COUNT };
     struct pollfd pfds[POLL_COUNT];
 
     pfds[POLL_DISCOVERY].fd = discovery_sock;
     pfds[POLL_DISCOVERY].events = POLLIN;
 
-    pfds[POLL_TCP].fd = tcp_listen_sock;
-    pfds[POLL_TCP].events = POLLIN;
+    pfds[POLL_LISTEN].fd = listen_sock;
+    pfds[POLL_LISTEN].events = POLLIN;
 
     pfds[POLL_STDIN].fd = STDIN_FILENO;
     pfds[POLL_STDIN].events = POLLIN;
@@ -87,8 +108,8 @@ int main(int argc, char *argv[]) {
             }
 
             // Poll with 100ms slice so timing checks remain reactive
-            int ret = poll(pfds, POLL_COUNT, 100);
-            if (ret < 0) {
+            int result = poll(pfds, POLL_COUNT, 100);
+            if (result < 0) {
                 if (errno == EINTR) continue;
                 perror("poll");
                 break;
@@ -101,20 +122,14 @@ int main(int argc, char *argv[]) {
                 }
             }
 
-            // Inbound TCP match connection requests
-            if (pfds[POLL_TCP].revents & POLLIN) {
-                struct sockaddr_in client_addr;
-                socklen_t clen = sizeof(client_addr);
-                int peer_fd = accept(tcp_listen_sock, (struct sockaddr *)&client_addr, &clen);
-                if (peer_fd >= 0) {
-                    char client_ip[INET_ADDRSTRLEN];
-                    inet_ntop(AF_INET, &client_addr.sin_addr, client_ip, sizeof(client_ip));
+            // Inbound match challenge requests (dispatched based on cost-cutting mode)
+            if (pfds[POLL_LISTEN].revents & POLLIN) {
+                // Clear active input line buffer before the prompt takes over
+                input_len = 0;
+                input_buffer[0] = '\0';
 
-                    // Clear active input line buffer before the prompt takes over
-                    input_len = 0;
-                    input_buffer[0] = '\0';
-
-                    int accepted_sock = handle_incoming_challenge(peer_fd, client_ip, opponent_name, sizeof(opponent_name));
+                if (cost_cutting) {
+                    int accepted_sock = handle_incoming_challenge_udp(listen_sock, opponent_name, sizeof(opponent_name));
                     if (accepted_sock >= 0) {
                         game_sock = accepted_sock;
                         is_mastermind = 0;
@@ -125,7 +140,26 @@ int main(int argc, char *argv[]) {
                     }
                 }
                 else {
-                    perror("accept");
+                    struct sockaddr_in client_addr;
+                    socklen_t client_len = sizeof(client_addr);
+                    int peer_fd = accept(listen_sock, (struct sockaddr *)&client_addr, &client_len);
+                    if (peer_fd >= 0) {
+                        char client_ip[INET_ADDRSTRLEN];
+                        inet_ntop(AF_INET, &client_addr.sin_addr, client_ip, sizeof(client_ip));
+
+                        int accepted_sock = handle_incoming_challenge(peer_fd, client_ip, opponent_name, sizeof(opponent_name));
+                        if (accepted_sock >= 0) {
+                            game_sock = accepted_sock;
+                            is_mastermind = 0;
+                            break;
+                        }
+                        else {
+                            discovery_render_table(input_buffer);
+                        }
+                    }
+                    else {
+                        perror("accept");
+                    }
                 }
             }
 
@@ -149,7 +183,10 @@ int main(int argc, char *argv[]) {
                         const struct peer_info *target = discovery_get_peer(target_id - 1);
                         if (target) {
                             snprintf(opponent_name, sizeof(opponent_name), "%s", target->name);
-                            int established = initiate_challenge(target);
+
+                            // Dispatch handshake to UDP datagrams if cost-cutting, else TCP connect
+                            int established = cost_cutting ? initiate_challenge_udp(target) : initiate_challenge(target);
+
                             if (established >= 0) {
                                 game_sock = established;
                                 is_mastermind = 1;
@@ -164,7 +201,7 @@ int main(int argc, char *argv[]) {
                     else if (strcmp(input_buffer, "quit") == 0) {
                         terminal_reset_mode();
                         close(discovery_sock);
-                        close(tcp_listen_sock);
+                        close(listen_sock);
                         return EXIT_SUCCESS;
                     }
 
@@ -193,6 +230,7 @@ int main(int argc, char *argv[]) {
         // Run Gameplay
         if(game_sock >= 0) {
             terminal_reset_mode();
+            transport_reset_session(); // Reset sequence/message numbers for a clean match
 
             if (is_mastermind) {
                 play_as_mastermind(game_sock, opponent_name);
@@ -203,10 +241,14 @@ int main(int argc, char *argv[]) {
             
             close(game_sock);
             game_sock = -1;
+
+            // Drain stale discovery broadcasts accumulated during the match
+            char drain_buffer[256];
+            while (recvfrom(discovery_sock, drain_buffer, sizeof(drain_buffer), MSG_DONTWAIT, NULL, NULL) > 0);
         }
     }
 
     close(discovery_sock);
-    close(tcp_listen_sock);
+    close(listen_sock);
     return EXIT_SUCCESS;
 }

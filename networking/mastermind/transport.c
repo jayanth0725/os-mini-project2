@@ -213,8 +213,8 @@ static ssize_t udp_reliable_recv_line(int sock, char *buffer, size_t max_len) {
 
     while (1) {
         double now = get_monotonic_time();
-        if ((now - last_packet_time) >= 15.0) {
-            return 0; // Receiver disconnection timeout (15 seconds)
+        if (msg_started && (now - last_packet_time) >= 15.0) {
+            return 0; // Incomplete transmission timeout (15 seconds)
         }
 
         int result = poll(&pfd, 1, 100);
