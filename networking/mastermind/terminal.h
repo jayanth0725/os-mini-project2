@@ -1,6 +1,9 @@
 #ifndef TERMINAL_H
 #define TERMINAL_H
 
+// Installs exit and signal handlers (SIGINT, SIGTERM) to protect terminal state
+void terminal_install_signal_handlers(void);
+
 // Puts stdin into non-canonical, non-echoing raw mode to capture keystrokes immediately
 void terminal_set_raw_mode(void);
 

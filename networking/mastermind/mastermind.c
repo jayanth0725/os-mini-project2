@@ -18,6 +18,9 @@
 #include "transport.h"
 
 int main(int argc, char *argv[]) {
+    // Initialise signal safety right at program start
+    terminal_install_signal_handlers();
+
     // Parse command line arguments for cost-cutting transport mode
     bool cost_cutting = false;
     for (int i = 1; i < argc; i++) {
