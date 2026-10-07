@@ -198,7 +198,7 @@ int main(int argc, char *argv[]) {
                         }
                         else {
                             printf("\nInvalid ID: %d\n", target_id);
-                            sleep(1);
+                            sleep(2);
                         }
                     }
                     else if (strcmp(input_buffer, "quit") == 0) {

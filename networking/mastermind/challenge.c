@@ -111,6 +111,8 @@ int initiate_challenge(const struct peer_info *peer) {
         if (n < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
                 printf("Challenge timed out: %s did not respond.\n", peer->name);
+                fflush(stdout);
+                sleep(2); // Keep visible before returing to discovery mode
             }
             else {
                 perror("recv challenge response");
@@ -118,6 +120,8 @@ int initiate_challenge(const struct peer_info *peer) {
         }
         else {
             printf("Challenge rejected or peer disconnected.\n");
+            fflush(stdout);
+            sleep(2);
         }
 
         close(sock);
@@ -204,8 +208,8 @@ int handle_incoming_challenge(int peer_fd, const char *peer_ip, char *peer_name_
             break;
         }
 
-        int ret = poll(pfds, 2, remaining_ms);
-        if (ret < 0) {
+        int result = poll(pfds, 2, remaining_ms);
+        if (result < 0) {
             if (errno == EINTR) {
                 continue;
             }
@@ -213,8 +217,10 @@ int handle_incoming_challenge(int peer_fd, const char *peer_ip, char *peer_name_
             break;
         }
 
-        if (ret == 0) {
+        if (result == 0) {
             printf("\nChallenge timed out.\n");
+            fflush(stdout);
+            sleep(2); // Keep visible
             break;
         }
 
@@ -225,7 +231,7 @@ int handle_incoming_challenge(int peer_fd, const char *peer_ip, char *peer_name_
             if (peek_bytes <= 0) {
                 printf("\nChallenger disconnected or cancelled the request.\n");
                 close(peer_fd);
-                sleep(1);
+                sleep(2);
                 return -1;
             }
         }
