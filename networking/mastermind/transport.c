@@ -213,8 +213,15 @@ static ssize_t udp_reliable_recv_line(int sock, char *buffer, size_t max_len) {
 
     while (1) {
         double now = get_monotonic_time();
+
+        // Peer crashed/stalled mid-chunk burst
         if (msg_started && (now - last_packet_time) >= 15.0) {
-            return 0; // Incomplete transmission timeout (15 seconds)
+            return 0; // Disconnected
+        }
+
+        // Peer process terminated (SIGINT / ^C) or walked away between turns
+        if (!msg_started && (now - last_packet_time) >= 30.0) {
+            return 0; // Disconnected
         }
 
         int result = poll(&pfd, 1, 100);
