@@ -11,6 +11,7 @@
 #include "protocol.h"
 #include "transport.h"
 #include "terminal.h"
+#include "logger.h"
 
 static bool s_cost_cutting = false;
 
@@ -34,6 +35,29 @@ void transport_reset_session(void) {
 // Standard TCP I/O
 
 static bool tcp_send_all(int sock, const void *buffer, size_t len) {
+    // Extract peer IP and port for logging
+    struct sockaddr_in peer;
+    socklen_t payload_len = sizeof(peer);
+    char peer_ip[INET_ADDRSTRLEN] = "unknown";
+    uint16_t peer_port = 0;
+    if (getpeername(sock, (struct sockaddr *)&peer, &payload_len) == 0) {
+        inet_ntop(AF_INET, &peer.sin_addr, peer_ip, sizeof(peer_ip));
+        peer_port = ntohs(peer.sin_port);
+    }
+
+    // Extract local port for logging
+    struct sockaddr_in local;
+    socklen_t local_len = sizeof(local);
+    uint16_t local_port = 0;
+    if (getsockname(sock, (struct sockaddr *)&local, &local_len) == 0) {
+        local_port = ntohs(local.sin_port);
+    }
+
+    // Log outgoing TCP line data
+    char log_buffer[256];
+    snprintf(log_buffer, sizeof(log_buffer), "DATA_LINE len=%zu payload=\"%.*s\"", len, (int)(len > 32 ? 32 : len), (const char *)buffer);
+    logger_log_packet("TCP", "0.0.0.0", local_port, peer_ip, peer_port, log_buffer);
+
     const char *ptr = (const char *)buffer;
     while (len > 0) {
         ssize_t written = send(sock, ptr, len, 0);
@@ -81,6 +105,21 @@ static ssize_t tcp_recv_line(int sock, char *buffer, size_t max_len) {
     }
 
     buffer[total] = '\0';
+
+    // Extract peer info and log incoming TCP line
+    struct sockaddr_in peer;
+    socklen_t payload_len = sizeof(peer);
+    char peer_ip[INET_ADDRSTRLEN] = "unknown";
+    uint16_t peer_port = 0;
+    if (getpeername(sock, (struct sockaddr *)&peer, &payload_len) == 0) {
+        inet_ntop(AF_INET, &peer.sin_addr, peer_ip, sizeof(peer_ip));
+        peer_port = ntohs(peer.sin_port);
+    }
+
+    char log_buffer[256];
+    snprintf(log_buffer, sizeof(log_buffer), "DATA_LINE len=%zu payload=\"%s\"", total, buffer);
+    logger_log_packet("TCP", peer_ip, peer_port, "0.0.0.0", 0, log_buffer);
+
     return (ssize_t)total;
 }
 
@@ -102,6 +141,24 @@ static bool udp_reliable_send(int sock, const void *buffer, size_t len) {
     uint32_t total_chunks = (uint32_t)((len + CC_CHUNK_SIZE - 1) / CC_CHUNK_SIZE);
     if (total_chunks > CC_MAX_CHUNKS) {
         return false;
+    }
+
+    // Extract connected peer info for logging
+    struct sockaddr_in peer;
+    socklen_t payload_len = sizeof(peer);
+    char peer_ip[INET_ADDRSTRLEN] = "unknown";
+    uint16_t peer_port = 0;
+    if (getpeername(sock, (struct sockaddr *)&peer, &payload_len) == 0) {
+        inet_ntop(AF_INET, &peer.sin_addr, peer_ip, sizeof(peer_ip));
+        peer_port = ntohs(peer.sin_port);
+    }
+
+    // Extract local port for logging
+    struct sockaddr_in local;
+    socklen_t local_len = sizeof(local);
+    uint16_t local_port = 0;
+    if (getsockname(sock, (struct sockaddr *)&local, &local_len) == 0) {
+        local_port = ntohs(local.sin_port);
     }
 
     struct chunk_tracker tracker[CC_MAX_CHUNKS];
@@ -135,6 +192,11 @@ static bool udp_reliable_send(int sock, const void *buffer, size_t len) {
     // Initial burst: send all N chunks without waiting for ACKs
     double now = get_monotonic_time();
     for (uint32_t i = 0; i < total_chunks; i++) {
+        // Log each outbound data chunk
+        char log_buffer[256];
+        snprintf(log_buffer, sizeof(log_buffer), "DATA_CHUNK msg_id=%u seq=%u/%u len=%zu", curr_msg_id, i + 1, total_chunks, tracker[i].pkt_len);
+        logger_log_packet("UDP", "0.0.0.0", local_port, peer_ip, peer_port, log_buffer);
+
         send(sock, &tracker[i].pkt, tracker[i].pkt_len, 0);
         tracker[i].last_sent_time = now;
     }
@@ -165,6 +227,12 @@ static bool udp_reliable_send(int sock, const void *buffer, size_t len) {
             if (n >= (ssize_t)sizeof(struct mm_ack_pkt)) {
                 if (memcmp(ack.magic, MM_MAGIC, MM_MAGIC_LEN) == 0 && ack.pkt_type == PKT_TYPE_ACK && ntohl(ack.msg_id) == curr_msg_id) {
                     uint32_t ack_seq = ntohl(ack.ack_seq_num);
+
+                    // Log incoming ACK
+                    char log_buffer[128];
+                    snprintf(log_buffer, sizeof(log_buffer), "ACK msg_id=%u seq=%u", curr_msg_id, ack_seq);
+                    logger_log_packet("UDP", peer_ip, peer_port, "0.0.0.0", local_port, log_buffer);
+
                     if (ack_seq < total_chunks && !tracker[ack_seq].is_acked) {
                         tracker[ack_seq].is_acked = true;
                         acked_count++;
@@ -180,6 +248,11 @@ static bool udp_reliable_send(int sock, const void *buffer, size_t len) {
                     if (tracker[i].retries >= CC_MAX_RETRIES) {
                         return false; // Disconnection declared after 50 retries (5.0s)
                     }
+
+                    // Log retransmission
+                    char log_buffer[256];
+                    snprintf(log_buffer, sizeof(log_buffer), "RETRANSMIT_CHUNK msg_id=%u seq=%u/%u retry=%d", curr_msg_id, i + 1, total_chunks, tracker[i].retries + 1);
+                    logger_log_packet("UDP", "0.0.0.0", local_port, peer_ip, peer_port, log_buffer);
                     
                     send(sock, &tracker[i].pkt, tracker[i].pkt_len, 0);
                     tracker[i].last_sent_time = now;
@@ -193,6 +266,24 @@ static bool udp_reliable_send(int sock, const void *buffer, size_t len) {
 }
 
 static ssize_t udp_reliable_recv_line(int sock, char *buffer, size_t max_len) {
+    // Extract connected peer info for logging incoming/outgoing UDP datagrams
+    struct sockaddr_in peer;
+    socklen_t payload_len = sizeof(peer);
+    char peer_ip[INET_ADDRSTRLEN] = "unknown";
+    uint16_t peer_port = 0;
+    if (getpeername(sock, (struct sockaddr *)&peer, &payload_len) == 0) {
+        inet_ntop(AF_INET, &peer.sin_addr, peer_ip, sizeof(peer_ip));
+        peer_port = ntohs(peer.sin_port);
+    }
+
+    // Extract local port for logging
+    struct sockaddr_in local;
+    socklen_t local_len = sizeof(local);
+    uint16_t local_port = 0;
+    if (getsockname(sock, (struct sockaddr *)&local, &local_len) == 0) {
+        local_port = ntohs(local.sin_port);
+    }
+
     bool received[CC_MAX_CHUNKS] = {false};
     char chunks[CC_MAX_CHUNKS][CC_CHUNK_SIZE];
     uint16_t chunk_lens[CC_MAX_CHUNKS] = {0};
@@ -255,6 +346,11 @@ static ssize_t udp_reliable_recv_line(int sock, char *buffer, size_t max_len) {
                 continue;
             }
 
+            // Log inbound UDP data chunk
+            char log_buffer[256];
+            snprintf(log_buffer, sizeof(log_buffer), "DATA_CHUNK msg_id=%u seq=%u/%u len=%u", msg_id, seq_num + 1, pkt_total_chunks, payload_len);
+            logger_log_packet("UDP", peer_ip, peer_port, "0.0.0.0", local_port, log_buffer);
+
             // Acknowledge immediately referencing chunk sequence number
             struct mm_ack_pkt ack;
             memcpy(ack.magic, MM_MAGIC, MM_MAGIC_LEN);
@@ -262,6 +358,11 @@ static ssize_t udp_reliable_recv_line(int sock, char *buffer, size_t max_len) {
             ack.reserved = 0;
             ack.msg_id = htonl(msg_id);
             ack.ack_seq_num = htonl(seq_num);
+
+            // Log outbound ACK
+            snprintf(log_buffer, sizeof(log_buffer), "ACK msg_id=%u seq=%u", msg_id, seq_num);
+            logger_log_packet("UDP", "0.0.0.0", local_port, peer_ip, peer_port, log_buffer);
+
             send(sock, &ack, sizeof(ack), 0);
 
             // Ignore redundant packets from previously completed messages

@@ -9,6 +9,7 @@
 #include <arpa/inet.h>
 #include "discovery.h"
 #include "protocol.h"
+#include "logger.h"
 
 static struct peer_info peer_table[MAX_PEERS];
 
@@ -74,6 +75,11 @@ void discovery_broadcast_send(int udp_sock, uint16_t broadcast_port, const char 
     snprintf(pkt.player_name, sizeof(pkt.player_name), "%s", name);
     pkt.listen_port = htons(listen_port);
 
+    // Log outbound discovery broadcast datagram (src: local listen port -> dest: 255.255.255.255 : broadcast_port)
+    char log_buffer[128];
+    snprintf(log_buffer, sizeof(log_buffer), "BROADCAST name=\"%s\" listen_port=%u", name, listen_port);
+    logger_log_packet("UDP", "0.0.0.0", listen_port, "255.255.255.255", broadcast_port, log_buffer);
+
     if (sendto(udp_sock, &pkt, sizeof(pkt), 0, (struct sockaddr *)&broad_addr, sizeof(broad_addr)) < 0) {
         perror("discovery sendto");
     }
@@ -137,6 +143,11 @@ int discovery_handle_packet(int udp_sock, const char *my_name, uint16_t my_liste
             perror("inet_ntop");
             continue;
         }
+
+        // Log inbound discovery packet from peer
+        char log_buffer[128];
+        snprintf(log_buffer, sizeof(log_buffer), "BROADCAST name=\"%s\" listen_port=%u", pkt.player_name, peer_listen_port);
+        logger_log_packet("UDP", sender_ip, ntohs(sender_addr.sin_port), "255.255.255.255", my_listen_port, log_buffer);
 
         // Skip loopback packets from self
         if (strcmp(pkt.player_name, my_name) == 0 && peer_listen_port == my_listen_port) {

@@ -14,6 +14,7 @@
 #include "discovery.h"
 #include "terminal.h"
 #include "challenge.h"
+#include "logger.h"
 
 int setup_tcp_listener(uint16_t *port_out) {
     int sock = socket(AF_INET, SOCK_STREAM, 0);
@@ -88,6 +89,9 @@ int initiate_challenge(const struct peer_info *peer) {
         return -1;
     }
 
+    // Log outgoing challenge request
+    logger_log_packet("TCP", "0.0.0.0", 0, peer->ip, peer->port, "MSG_CHALLENGE");
+
     // Send challenge verb
     if (send(sock, MSG_CHALLENGE, strlen(MSG_CHALLENGE), 0) < 0) {
         perror("send challenge");
@@ -105,8 +109,8 @@ int initiate_challenge(const struct peer_info *peer) {
     }
 
     printf("Challenge sent! Waiting for %s to respond...\n", peer->name);
-    char resp[64];
-    ssize_t n = recv(sock, resp, sizeof(resp) - 1, 0);
+    char response[64];
+    ssize_t n = recv(sock, response, sizeof(response) - 1, 0);
     if (n <= 0) {
         if (n < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -129,8 +133,14 @@ int initiate_challenge(const struct peer_info *peer) {
         return -1;
     }
 
-    resp[n] = '\0';
-    if(strncmp(resp, MSG_ACCEPT, strlen(MSG_ACCEPT)) == 0) {
+    response[n] = '\0';
+
+    // Log incoming challenge response
+    char log_buffer[128];
+    snprintf(log_buffer, sizeof(log_buffer), "CHALLENGE_RESPONSE payload=\"%s\"", response);
+    logger_log_packet("TCP", peer->ip, peer->port, "0.0.0.0", 0, log_buffer);
+
+    if(strncmp(response, MSG_ACCEPT, strlen(MSG_ACCEPT)) == 0) {
         printf("%s ACCEPTED your challenge! You are the Mastermind.\n", peer->name);
 
         // Reset receive timeout to infinite so gameplay guesses aren't prematurely timed out
@@ -164,6 +174,12 @@ int handle_incoming_challenge(int peer_fd, const char *peer_ip, char *peer_name_
     }
 
     buffer[n] = '\0';
+
+    // Log inbound challenge request
+    char log_buffer[128];
+    snprintf(log_buffer, sizeof(log_buffer), "INBOUND_CHALLENGE payload=\"%s\"", buffer);
+    logger_log_packet("TCP", peer_ip, 0, "0.0.0.0", 0, log_buffer);
+
     if (strncmp(buffer, MSG_CHALLENGE, strlen(MSG_CHALLENGE)) != 0) {
         fprintf(stderr, "Received invalid handshake packet\n");
         close(peer_fd);
@@ -254,6 +270,9 @@ int handle_incoming_challenge(int peer_fd, const char *peer_ip, char *peer_name_
                 }
 
                 if (strcmp(ans, "yes") == 0 || strcmp(ans, "y") == 0) {
+                    // Log outgoing accept reply
+                    logger_log_packet("TCP", "0.0.0.0", 0, peer_ip, 0, "MSG_ACCEPT");
+
                     if (send(peer_fd, MSG_ACCEPT, strlen(MSG_ACCEPT), 0) < 0) {
                         perror("send accept");
                         close(peer_fd);
@@ -282,6 +301,9 @@ int handle_incoming_challenge(int peer_fd, const char *peer_ip, char *peer_name_
             }
         }
     }
+
+    // Log outgoing reject reply
+    logger_log_packet("TCP", "0.0.0.0", 0, peer_ip, 0, "MSG_REJECT");
 
     if (send(peer_fd, MSG_REJECT, strlen(MSG_REJECT), 0) < 0) {
         perror("send reject");

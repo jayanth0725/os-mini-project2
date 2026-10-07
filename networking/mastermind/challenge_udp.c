@@ -14,6 +14,7 @@
 #include "discovery.h"
 #include "terminal.h"
 #include "challenge_udp.h"
+#include "logger.h"
 
 int setup_udp_listener(uint16_t *port_out) {
     int sock = socket(AF_INET, SOCK_DGRAM, 0);
@@ -105,6 +106,9 @@ int initiate_challenge_udp(const struct peer_info *peer) {
         return -1;
     }
 
+    // Log outgoing UDP challenge datagram
+    logger_log_packet("UDP", "0.0.0.0", 0, peer->ip, peer->port, "MSG_CHALLENGE");
+
     // Send challenge request to peer's listening UDP port
     if (sendto(sock, MSG_CHALLENGE, strlen(MSG_CHALLENGE), 0, (struct sockaddr *)&peer_addr, sizeof(peer_addr)) < 0) {
         perror("sendto challenge");
@@ -159,8 +163,8 @@ int initiate_challenge_udp(const struct peer_info *peer) {
     // Read acceptance/rejection message and capture their active sending address
     struct sockaddr_in reply_addr;
     socklen_t reply_len = sizeof(reply_addr);
-    char resp[64];
-    ssize_t n = recvfrom(sock, resp, sizeof(resp) -1, 0, (struct sockaddr *)&reply_addr, &reply_len);
+    char response[64];
+    ssize_t n = recvfrom(sock, response, sizeof(response) -1, 0, (struct sockaddr *)&reply_addr, &reply_len);
     if (n <= 0) {
         printf("\r\nChallenge rejected or peer unreachable.\r\n");
         fflush(stdout);
@@ -170,8 +174,16 @@ int initiate_challenge_udp(const struct peer_info *peer) {
         return -1;
     }
 
-    resp[n] ='\0';
-    if (strncmp(resp, MSG_ACCEPT, strlen(MSG_ACCEPT)) == 0) {
+    response[n] ='\0';
+
+    // Log incoming challenge response datagram
+    char reply_ip[INET_ADDRSTRLEN];
+    inet_ntop(AF_INET, &reply_addr.sin_addr, reply_ip, sizeof(reply_ip));
+    char log_buffer[128];
+    snprintf(log_buffer, sizeof(log_buffer), "CHALLENGE_RESPONSE payload=\"%s\"", response);
+    logger_log_packet("UDP", reply_ip, ntohs(reply_addr.sin_port), "0.0.0.0", 0, log_buffer);
+
+    if (strncmp(response, MSG_ACCEPT, strlen(MSG_ACCEPT)) == 0) {
         printf("%s ACCEPTED your challenge! You are the Mastermind.\r\n", peer->name);
 
         // Lock socket destination to peer's game address for bidirectional communication
@@ -206,13 +218,18 @@ int handle_incoming_challenge_udp(int udp_listen_sock, char *peer_name_out, size
     }
     buffer[n] = '\0';
 
-    if (strncmp(buffer, MSG_CHALLENGE, strlen(MSG_CHALLENGE)) != 0) {
-        return -1;
-    }    
-
     // Identify challenger name by matching sender IP in discovery table
     char client_ip[INET_ADDRSTRLEN];
     inet_ntop(AF_INET, &client_addr.sin_addr, client_ip, sizeof(client_ip));
+
+    // Log inbound UDP challenge datagram
+    char log_buffer[128];
+    snprintf(log_buffer, sizeof(log_buffer), "INBOUND_CHALLENGE payload=\"%s\"", buffer);
+    logger_log_packet("UDP", client_ip, ntohs(client_addr.sin_port), "0.0.0.0", 0, log_buffer);
+
+    if (strncmp(buffer, MSG_CHALLENGE, strlen(MSG_CHALLENGE)) != 0) {
+        return -1;
+    }    
 
     char challenger_name[MAX_NAME_LEN] = "Opponent";
     int count = discovery_get_peer_count();
@@ -311,6 +328,9 @@ int handle_incoming_challenge_udp(int udp_listen_sock, char *peer_name_out, size
                         return -1;
                     }
 
+                    // Log outgoing UDP accept
+                    logger_log_packet("UDP", "0.0.0.0", 0, client_ip, ntohs(client_addr.sin_port), "MSG_ACCEPT");
+
                     // Reply ACCEPT from the newly allocated game socket
                     send(game_sock, MSG_ACCEPT, strlen(MSG_ACCEPT), 0);
                     printf("You accepted! You are the Codebreaker.\r\n");
@@ -334,6 +354,9 @@ int handle_incoming_challenge_udp(int udp_listen_sock, char *peer_name_out, size
             }
         }
     }
+
+    // Log outgoing UDP reject
+    logger_log_packet("UDP", "0.0.0.0", 0, client_ip, ntohs(client_addr.sin_port), "MSG_REJECT");
 
     // Send rejection back to challenger if rejected or timed out
     sendto(udp_listen_sock, MSG_REJECT, strlen(MSG_REJECT), 0, (struct sockaddr *)&client_addr, client_len);

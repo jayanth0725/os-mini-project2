@@ -16,19 +16,38 @@
 #include "challenge_udp.h"
 #include "session.h"
 #include "transport.h"
+#include "logger.h"
 
 int main(int argc, char *argv[]) {
     // Initialise signal safety right at program start
     terminal_install_signal_handlers();
 
-    // Parse command line arguments for cost-cutting transport mode
+    // Cleanly flush and close log.txt on normal or signal-driven exit
+    atexit(logger_close);
+
+    // Parse command line arguments for cost-cutting transport and logging modes with argument validation
     bool cost_cutting = false;
+    bool enable_logging = false;
+
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--cost-cutting") == 0) {
             cost_cutting = true;
         }
+        else if (strcmp(argv[i], "--log") == 0) {
+            enable_logging = true;
+        }
+        else {
+            fprintf(stderr, "mastermind: unrecognised option '%s'\n", argv[i]);
+            fprintf(stderr, "Usage: %s [--cost-cutting] [--log]\n", argv[0]);
+            return EXIT_FAILURE;
+        }
     }
+
+    // Set the communication protocol: TCP or UDP
     transport_set_cost_cutting(cost_cutting);
+
+    // Initialise logger module
+    logger_init(enable_logging);
 
     char player_name[MAX_NAME_LEN];
     printf("Enter your player name: ");
