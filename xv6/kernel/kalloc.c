@@ -23,10 +23,27 @@ struct {
   struct run *freelist;
 } kmem;
 
+// Global reference count array
+struct spinlock ref_lock;
+
+// Global dedicated spinlock to protect from race conditions across multiple CPU cores
+int ref_counts[PHYSTOP / PGSIZE];
+
+// Increments a page's reference count when sharing it during a fork
+void kaddref(void *pa)
+{
+  int index = (uint64)pa / PGSIZE;
+
+  acquire(&ref_lock);
+  ref_counts[index]++;
+  release(&ref_lock);
+}
+
 void
 kinit()
 {
   initlock(&kmem.lock, "kmem");
+  initlock(&ref_lock, "ref_lock"); // Initialise the new concurrency lock
   freerange(end, (void *)PHYSTOP);
 }
 
@@ -51,6 +68,17 @@ kfree(void *pa)
   if (((uint64)pa % PGSIZE) != 0 || (char *)pa < end || (uint64)pa >= PHYSTOP)
     panic("kfree");
 
+  // Decrement reference count safely
+  int index = (uint64)pa / PGSIZE;
+
+  acquire(&ref_lock);
+  ref_counts[index]--;
+  if(ref_counts[index] > 0) {
+    release(&ref_lock);
+    return; // Page is still in use by another process
+  }
+  release(&ref_lock);
+
   // Fill with junk to catch dangling refs.
   memset(pa, 1, PGSIZE);
 
@@ -72,8 +100,15 @@ kalloc(void)
 
   acquire(&kmem.lock);
   r = kmem.freelist;
-  if (r)
+  if (r) {
     kmem.freelist = r->next;
+
+    // Calculate index and initialise reference count to 1
+    int index = (uint64)r / PGSIZE;
+    acquire(&ref_lock);
+    ref_counts[index] = 1;
+    release(&ref_lock);
+  }
   release(&kmem.lock);
 
   if (r)
