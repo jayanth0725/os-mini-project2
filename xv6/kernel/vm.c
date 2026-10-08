@@ -301,23 +301,36 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
 
   for (i = 0; i < sz; i += PGSIZE) {
     if ((pte = walk(old, i, 0)) == 0)
       continue; // page table entry hasn't been allocated
     if ((*pte & PTE_V) == 0)
       continue; // physical page hasn't been allocated
+    
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
-    if ((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char *)pa, PGSIZE);
-    if (mappages(new, i, PGSIZE, (uint64)mem, flags) != 0) {
-      kfree(mem);
+
+    // If the page is writeable, clear the write flag and set the CoW flag
+    if (flags & PTE_W) {
+      flags = (flags | PTE_COW) & ~PTE_W;
+
+      // Update the parent's PTE with the new read-only and CoW flags
+      *pte = PA2PTE(pa) | flags;
+    }
+
+    // Map the child's virtual address to the parent's physical address
+    if (mappages(new, i, PGSIZE, pa, flags) != 0) {
       goto err;
     }
+
+    // Increment the reference count since both parent and child now share this page
+    kaddref((void*)pa);
   }
+
+  // Flush the TLB to ensure the parent's CPU recognises the cleared write permissions
+  sfence_vma();
+
   return 0;
 
 err:
