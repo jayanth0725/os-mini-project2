@@ -46,16 +46,26 @@ static bool tcp_send_all(int sock, const void *buffer, size_t len) {
     }
 
     // Extract local port for logging
-    struct sockaddr_in local;
-    socklen_t local_len = sizeof(local);
+    struct sockaddr_in local_addr;
+    socklen_t local_len = sizeof(local_addr);
     uint16_t local_port = 0;
-    if (getsockname(sock, (struct sockaddr *)&local, &local_len) == 0) {
-        local_port = ntohs(local.sin_port);
+    if (getsockname(sock, (struct sockaddr *)&local_addr, &local_len) == 0) {
+        local_port = ntohs(local_addr.sin_port);
+    }
+
+    // Calculate payload length without trailing '\t' or '\n'
+    size_t print_len = len;
+    while (print_len > 0 && (((const char *)buffer)[print_len - 1] == '\n' || ((const char *)buffer)[print_len - 1] == '\r')) {
+        print_len--;
+    }
+
+    if (print_len > 32) {
+        print_len = 32;
     }
 
     // Log outgoing TCP line data
     char log_buffer[256];
-    snprintf(log_buffer, sizeof(log_buffer), "DATA_LINE len=%zu payload=\"%.*s\"", len, (int)(len > 32 ? 32 : len), (const char *)buffer);
+    snprintf(log_buffer, sizeof(log_buffer), "DATA_LINE len=%zu payload=\"%.*s\"", len, (int)print_len, (const char *)buffer);
     logger_log_packet("TCP", "0.0.0.0", local_port, peer_ip, peer_port, log_buffer);
 
     const char *ptr = (const char *)buffer;
@@ -116,9 +126,17 @@ static ssize_t tcp_recv_line(int sock, char *buffer, size_t max_len) {
         peer_port = ntohs(peer.sin_port);
     }
 
+    // Extract local port for logging
+    struct sockaddr_in local_addr;
+    socklen_t local_len = sizeof(local_addr);
+    uint16_t local_port = 0;
+    if (getsockname(sock, (struct sockaddr *)&local_addr, &local_len) == 0) {
+        local_port = ntohs(local_addr.sin_port);
+    }
+
     char log_buffer[256];
     snprintf(log_buffer, sizeof(log_buffer), "DATA_LINE len=%zu payload=\"%s\"", total, buffer);
-    logger_log_packet("TCP", peer_ip, peer_port, "0.0.0.0", 0, log_buffer);
+    logger_log_packet("TCP", peer_ip, peer_port, "0.0.0.0", local_port, log_buffer);
 
     return (ssize_t)total;
 }
@@ -154,11 +172,11 @@ static bool udp_reliable_send(int sock, const void *buffer, size_t len) {
     }
 
     // Extract local port for logging
-    struct sockaddr_in local;
-    socklen_t local_len = sizeof(local);
+    struct sockaddr_in local_addr;
+    socklen_t local_len = sizeof(local_addr);
     uint16_t local_port = 0;
-    if (getsockname(sock, (struct sockaddr *)&local, &local_len) == 0) {
-        local_port = ntohs(local.sin_port);
+    if (getsockname(sock, (struct sockaddr *)&local_addr, &local_len) == 0) {
+        local_port = ntohs(local_addr.sin_port);
     }
 
     struct chunk_tracker tracker[CC_MAX_CHUNKS];
@@ -277,11 +295,11 @@ static ssize_t udp_reliable_recv_line(int sock, char *buffer, size_t max_len) {
     }
 
     // Extract local port for logging
-    struct sockaddr_in local;
-    socklen_t local_len = sizeof(local);
+    struct sockaddr_in local_addr;
+    socklen_t local_len = sizeof(local_addr);
     uint16_t local_port = 0;
-    if (getsockname(sock, (struct sockaddr *)&local, &local_len) == 0) {
-        local_port = ntohs(local.sin_port);
+    if (getsockname(sock, (struct sockaddr *)&local_addr, &local_len) == 0) {
+        local_port = ntohs(local_addr.sin_port);
     }
 
     bool received[CC_MAX_CHUNKS] = {false};

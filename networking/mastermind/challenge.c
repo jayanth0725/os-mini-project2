@@ -89,8 +89,16 @@ int initiate_challenge(const struct peer_info *peer) {
         return -1;
     }
 
+    // Extract local port for logging
+    struct sockaddr_in local_addr;
+    socklen_t local_len = sizeof(local_addr);
+    uint16_t local_port = 0;
+    if (getsockname(sock, (struct sockaddr *)&local_addr, &local_len) == 0) {
+        local_port = ntohs(local_addr.sin_port);
+    }
+
     // Log outgoing challenge request
-    logger_log_packet("TCP", "0.0.0.0", 0, peer->ip, peer->port, "MSG_CHALLENGE");
+    logger_log_packet("TCP", "0.0.0.0", local_port, peer->ip, peer->port, "MSG_CHALLENGE");
 
     // Send challenge verb
     if (send(sock, MSG_CHALLENGE, strlen(MSG_CHALLENGE), 0) < 0) {
@@ -135,10 +143,15 @@ int initiate_challenge(const struct peer_info *peer) {
 
     response[n] = '\0';
 
+    // Strip trailing '\n' and '\r'
+    char clean_response[64];
+    snprintf(clean_response, sizeof(clean_response), "%s", response);
+    clean_response[strcspn(clean_response, "\r\n")] = '\0';
+
     // Log incoming challenge response
     char log_buffer[128];
-    snprintf(log_buffer, sizeof(log_buffer), "CHALLENGE_RESPONSE payload=\"%s\"", response);
-    logger_log_packet("TCP", peer->ip, peer->port, "0.0.0.0", 0, log_buffer);
+    snprintf(log_buffer, sizeof(log_buffer), "CHALLENGE_RESPONSE payload=\"%s\"", clean_response);
+    logger_log_packet("TCP", peer->ip, peer->port, "0.0.0.0", local_port, log_buffer);
 
     if(strncmp(response, MSG_ACCEPT, strlen(MSG_ACCEPT)) == 0) {
         printf("%s ACCEPTED your challenge! You are the Mastermind.\n", peer->name);
@@ -162,6 +175,19 @@ int initiate_challenge(const struct peer_info *peer) {
 int handle_incoming_challenge(int peer_fd, const char *peer_ip, char *peer_name_out, size_t name_out_size) {
     // Keep terminal in raw mode while capturing user input interactively
 
+    // Resolve peer port and local listening/connected port
+    struct sockaddr_in peer_addr, local_addr;
+    socklen_t peer_len = sizeof(peer_addr), local_len = sizeof(local_addr);
+    uint16_t peer_port = 0, local_port = 0;
+
+    if (getpeername(peer_fd, (struct sockaddr *)&peer_addr, &peer_len) == 0) {
+        peer_port = ntohs(peer_addr.sin_port);
+    }
+
+    if (getsockname(peer_fd, (struct sockaddr *)&local_addr, &local_len) == 0) {
+        local_port = ntohs(local_addr.sin_port);
+    }
+
     // Read the incoming challenge packet
     char buffer[64];
     ssize_t n = recv(peer_fd, buffer, sizeof(buffer) - 1, 0);
@@ -175,10 +201,15 @@ int handle_incoming_challenge(int peer_fd, const char *peer_ip, char *peer_name_
 
     buffer[n] = '\0';
 
+    // Strip trailing whitespaces/newlines
+    char clean_buffer[64];
+    snprintf(clean_buffer, sizeof(clean_buffer), "%s", buffer);
+    clean_buffer[strcspn(clean_buffer, "\r\n")] = '\0';
+
     // Log inbound challenge request
     char log_buffer[128];
-    snprintf(log_buffer, sizeof(log_buffer), "INBOUND_CHALLENGE payload=\"%s\"", buffer);
-    logger_log_packet("TCP", peer_ip, 0, "0.0.0.0", 0, log_buffer);
+    snprintf(log_buffer, sizeof(log_buffer), "INBOUND_CHALLENGE payload=\"%s\"", clean_buffer);
+    logger_log_packet("TCP", peer_ip, peer_port, "0.0.0.0", local_port, log_buffer);
 
     if (strncmp(buffer, MSG_CHALLENGE, strlen(MSG_CHALLENGE)) != 0) {
         fprintf(stderr, "Received invalid handshake packet\n");
@@ -271,7 +302,7 @@ int handle_incoming_challenge(int peer_fd, const char *peer_ip, char *peer_name_
 
                 if (strcmp(ans, "yes") == 0 || strcmp(ans, "y") == 0) {
                     // Log outgoing accept reply
-                    logger_log_packet("TCP", "0.0.0.0", 0, peer_ip, 0, "MSG_ACCEPT");
+                    logger_log_packet("TCP", "0.0.0.0", local_port, peer_ip, peer_port, "MSG_ACCEPT");
 
                     if (send(peer_fd, MSG_ACCEPT, strlen(MSG_ACCEPT), 0) < 0) {
                         perror("send accept");
@@ -303,7 +334,7 @@ int handle_incoming_challenge(int peer_fd, const char *peer_ip, char *peer_name_
     }
 
     // Log outgoing reject reply
-    logger_log_packet("TCP", "0.0.0.0", 0, peer_ip, 0, "MSG_REJECT");
+    logger_log_packet("TCP", "0.0.0.0", local_port, peer_ip, peer_port, "MSG_REJECT");
 
     if (send(peer_fd, MSG_REJECT, strlen(MSG_REJECT), 0) < 0) {
         perror("send reject");

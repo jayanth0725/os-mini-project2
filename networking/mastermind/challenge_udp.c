@@ -106,8 +106,16 @@ int initiate_challenge_udp(const struct peer_info *peer) {
         return -1;
     }
 
+    // Extract ephemeral port assigned during bind() for logging
+    struct sockaddr_in local_addr;
+    socklen_t local_len = sizeof(local_addr);
+    uint16_t local_port = 0;
+    if (getsockname(sock, (struct sockaddr *)&local_addr, &local_len) == 0) {
+        local_port = ntohs(local_addr.sin_port);
+    }
+
     // Log outgoing UDP challenge datagram
-    logger_log_packet("UDP", "0.0.0.0", 0, peer->ip, peer->port, "MSG_CHALLENGE");
+    logger_log_packet("UDP", "0.0.0.0", local_port, peer->ip, peer->port, "MSG_CHALLENGE");
 
     // Send challenge request to peer's listening UDP port
     if (sendto(sock, MSG_CHALLENGE, strlen(MSG_CHALLENGE), 0, (struct sockaddr *)&peer_addr, sizeof(peer_addr)) < 0) {
@@ -176,12 +184,18 @@ int initiate_challenge_udp(const struct peer_info *peer) {
 
     response[n] ='\0';
 
+    // Strip trailing \r' and '\n'
+    char clean_response[64];
+    snprintf(clean_response, sizeof(clean_response), "%s", response);
+    clean_response[strcspn(clean_response, "\r\n")] = '\0';
+
     // Log incoming challenge response datagram
     char reply_ip[INET_ADDRSTRLEN];
     inet_ntop(AF_INET, &reply_addr.sin_addr, reply_ip, sizeof(reply_ip));
+
     char log_buffer[128];
-    snprintf(log_buffer, sizeof(log_buffer), "CHALLENGE_RESPONSE payload=\"%s\"", response);
-    logger_log_packet("UDP", reply_ip, ntohs(reply_addr.sin_port), "0.0.0.0", 0, log_buffer);
+    snprintf(log_buffer, sizeof(log_buffer), "CHALLENGE_RESPONSE payload=\"%s\"", clean_response);
+    logger_log_packet("UDP", reply_ip, ntohs(reply_addr.sin_port), "0.0.0.0", local_port, log_buffer);
 
     if (strncmp(response, MSG_ACCEPT, strlen(MSG_ACCEPT)) == 0) {
         printf("%s ACCEPTED your challenge! You are the Mastermind.\r\n", peer->name);
@@ -222,10 +236,23 @@ int handle_incoming_challenge_udp(int udp_listen_sock, char *peer_name_out, size
     char client_ip[INET_ADDRSTRLEN];
     inet_ntop(AF_INET, &client_addr.sin_addr, client_ip, sizeof(client_ip));
 
+    // Extract local port for logging
+    struct sockaddr_in local_addr;
+    socklen_t local_len = sizeof(local_addr);
+    uint16_t listen_port = 0;
+    if (getsockname(udp_listen_sock, (struct sockaddr *)&local_addr, &local_len) == 0) {
+        listen_port = ntohs(local_addr.sin_port);
+    }
+
+    // Strip trailing whitespaces/newlines
+    char clean_buffer[64];
+    snprintf(clean_buffer, sizeof(clean_buffer), "%s", buffer);
+    clean_buffer[strcspn(clean_buffer, "\r\n")] = '\0';
+
     // Log inbound UDP challenge datagram
     char log_buffer[128];
-    snprintf(log_buffer, sizeof(log_buffer), "INBOUND_CHALLENGE payload=\"%s\"", buffer);
-    logger_log_packet("UDP", client_ip, ntohs(client_addr.sin_port), "0.0.0.0", 0, log_buffer);
+    snprintf(log_buffer, sizeof(log_buffer), "INBOUND_CHALLENGE payload=\"%s\"", clean_buffer);
+    logger_log_packet("UDP", client_ip, ntohs(client_addr.sin_port), "0.0.0.0", listen_port, log_buffer);
 
     if (strncmp(buffer, MSG_CHALLENGE, strlen(MSG_CHALLENGE)) != 0) {
         return -1;
@@ -328,8 +355,13 @@ int handle_incoming_challenge_udp(int udp_listen_sock, char *peer_name_out, size
                         return -1;
                     }
 
+                    uint16_t game_port = 0;
+                    if (getsockname(game_sock, (struct sockaddr *)&local_addr, &local_len) == 0) {
+                        game_port = ntohs(local_addr.sin_port);
+                    }
+
                     // Log outgoing UDP accept
-                    logger_log_packet("UDP", "0.0.0.0", 0, client_ip, ntohs(client_addr.sin_port), "MSG_ACCEPT");
+                    logger_log_packet("UDP", "0.0.0.0", game_port, client_ip, ntohs(client_addr.sin_port), "MSG_ACCEPT");
 
                     // Reply ACCEPT from the newly allocated game socket
                     send(game_sock, MSG_ACCEPT, strlen(MSG_ACCEPT), 0);
@@ -356,7 +388,7 @@ int handle_incoming_challenge_udp(int udp_listen_sock, char *peer_name_out, size
     }
 
     // Log outgoing UDP reject
-    logger_log_packet("UDP", "0.0.0.0", 0, client_ip, ntohs(client_addr.sin_port), "MSG_REJECT");
+    logger_log_packet("UDP", "0.0.0.0", listen_port, client_ip, ntohs(client_addr.sin_port), "MSG_REJECT");
 
     // Send rejection back to challenger if rejected or timed out
     sendto(udp_listen_sock, MSG_REJECT, strlen(MSG_REJECT), 0, (struct sockaddr *)&client_addr, client_len);
