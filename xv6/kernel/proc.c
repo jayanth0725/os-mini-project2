@@ -132,6 +132,19 @@ found:
     return 0;
   }
 
+  // Allocate a backup trapframe page for alarms
+  if((p->alarm_tf = (struct trapframe *)kalloc()) == 0){
+    freeproc(p);
+    release(&p->lock);
+    return 0;
+  }
+
+  // Initialise alarm fields
+  p->alarm_interval = 0;
+  p->ticks_elapsed = 0;
+  p->handler_addr = 0;
+  p->alarm_running = 0;
+
   // An empty user page table.
   p->pagetable = proc_pagetable(p);
   if (p->pagetable == 0) {
@@ -158,6 +171,18 @@ freeproc(struct proc *p)
   if (p->trapframe)
     kfree((void *)p->trapframe);
   p->trapframe = 0;
+
+  // Free the backup transform
+  if(p->alarm_tf)
+    kfree((void*)p->alarm_tf);
+  p->alarm_tf = 0;
+
+  // Reset alarm fields
+  p->alarm_interval = 0;
+  p->ticks_elapsed = 0;
+  p->handler_addr = 0;
+  p->alarm_running = 0;
+
   if (p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;
