@@ -67,7 +67,25 @@ usertrap(void)
 
     syscall();
   } else if ((which_dev = devintr()) != 0) {
-    // ok
+    // ok - device interrupt occurred
+    if (which_dev == 2) { // Timer interrupt
+      if (p->alarm_interval > 0 && p->alarm_running == 0) {
+        p->ticks_elapsed++;
+        
+        if (p->ticks_elapsed == p->alarm_interval) {
+          p->ticks_elapsed = 0; // Reset counter for periodic invocation
+
+          // Save the current register state before diverting control
+          memmove(p->alarm_tf, p->trapframe, sizeof(struct trapframe));
+
+          // Lock against re-entrant calls until sigreturn is invoked
+          p->alarm_running = 1;
+
+          // Redirect user execution to the registered alarm handler
+          p->trapframe->epc = p->handler_addr;
+        }
+      }  
+    }
   } else if (r_scause() == 15) { // Store page fault (CoW or Lazy Allocation)
     uint64 fault_va = r_stval();
     pte_t *pte;
