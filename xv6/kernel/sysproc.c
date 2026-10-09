@@ -117,7 +117,21 @@ sys_uptime(void)
 uint64
 sys_sigalarm(void)
 {
-  return -1;
+  int ticks;
+  uint64 handler;
+  struct proc *p = myproc();
+
+  argint(0, &ticks);
+  argaddr(1, &handler);
+
+  if (ticks < 0)
+    return -1;
+  
+  p->alarm_interval = ticks;
+  p->handler_addr = handler;
+  p->ticks_elapsed = 0;
+
+  return 0;
 }
 
 // TODO(mini-project 2): restore the process state saved when the alarm
@@ -126,5 +140,15 @@ sys_sigalarm(void)
 uint64
 sys_sigreturn(void)
 {
-  return -1;
+  struct proc *p = myproc();
+
+  // Restore the orginal user registers and program counter
+  memmove(p->trapframe, p->alarm_tf, sizeof(struct trapframe));
+
+  // Allow subsequent alarms to trigger
+  p->alarm_running = 0;
+
+  // In kernel/syscall.c, syscall() executes: p->trapframe->a0 = syscall[num]();
+  // Returning p->trapframe->a0 preserves the restored register value and prevents the syscall dispatcher from clobbering it
+  return p->trapframe->a0;
 }
