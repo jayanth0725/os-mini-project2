@@ -373,9 +373,34 @@ copyout(pagetable_t pagetable, uint64 psz, uint64 dstva, char *src, uint64 len)
     }
 
     pte = walk(pagetable, va0, 0);
+
+    // Handle CoW page duplication before writing
+    if ((*pte & PTE_COW) != 0) {
+      char *new_page = kalloc();
+      if (new_page == 0)
+        return -1; // Failed to allocate memory
+
+      // Coppy data from the old shared page to the new isolated page
+      memmove(new_page, (char *)pa0, PGSIZE);
+
+      // Update PTE flags: clear CoW, set Writable
+      uint flags = PTE_FLAGS(*pte);
+      flags &= ~PTE_COW;
+      flags |= PTE_W;
+
+      // Remap the PTE to the new physical page
+      *pte = PA2PTE(new_page) | flags;
+
+      // Decrement reference count on the old shared page
+      kfree((void *)pa0);
+
+      // Update local physical address so the incoming kernel data writes to the new page
+      pa0 = (uint64)new_page;
+    }
     // forbid copyout over read-only user text pages.
-    if ((*pte & PTE_W) == 0)
+    else if ((*pte & PTE_W) == 0) {
       return -1;
+    }
 
     n = PGSIZE - (dstva - va0);
     if (n > len)
