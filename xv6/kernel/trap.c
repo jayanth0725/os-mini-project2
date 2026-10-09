@@ -68,9 +68,42 @@ usertrap(void)
     syscall();
   } else if ((which_dev = devintr()) != 0) {
     // ok
-  } else if ((r_scause() == 15 || r_scause() == 13) &&
-             vmfault(p->pagetable, p->sz, r_stval(),
-                     (r_scause() == 13) ? 1 : 0) != 0) {
+  } else if (r_scause() == 15) { // Store page fault (CoW or Lazy Allocation)
+    uint64 fault_va = r_stval();
+    pte_t *pte;
+
+    if (fault_va < p->sz &&
+      (pte = walk(p->pagetable, PGROUNDDOWN(fault_va), 0)) != 0 &&
+      (*pte & PTE_V) &&
+      (*pte & PTE_U) &&
+      (*pte & PTE_COW)) {
+
+      // Handle Copy-on-Write duplication
+      uint64 pa = PTE2PA(*pte);
+      char *new_page = kalloc();
+      
+      if (new_page == 0) {
+        setkilled(p); // Exhausted physical memory
+      } else {
+        memmove(new_page, (char *)pa, PGSIZE);
+
+        // Update flags: restore write permission, clear CoW flag
+        uint flags = PTE_FLAGS(*pte);
+        flags |= PTE_W;
+        flags &= ~PTE_COW;
+        *pte = PA2PTE(new_page) | flags;
+
+        kfree((void *)pa); // Decrement reference count
+      }
+    } else if (vmfault(p->pagetable, p->sz, fault_va, 0) != 0) {
+      // Fallback: Handled by lazy allocation logic
+    } else {
+      printk("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
+      printk("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
+      setkilled(p);
+    }
+
+  } else if (r_scause() == 13 && vmfault(p->pagetable, p->sz, r_stval(), 1) != 0) {
     // page fault on lazily-allocated page
   } else {
     printk("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
