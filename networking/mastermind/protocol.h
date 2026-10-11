@@ -35,7 +35,7 @@ struct peer_info {
 
 // Cost Cutting Reliable UDP Definitions
 
-#define CC_CHUNK_SIZE 4             // 4-byte payload forces multii-chunk pipelining
+#define CC_CHUNK_SIZE 4             // 4-byte payload forces multi-chunk pipelining
 #define CC_MAX_CHUNKS 64
 #define CC_RETRANS_TIMEOUT_SEC 0.1  // 100ms individual retransmission timer
 #define CC_MAX_RETRIES 50           // 50 retries * 0.1s = 5s sender timeout
@@ -52,7 +52,7 @@ struct __attribute__((packed)) mm_data_pkt {
     uint8_t reserved;
     uint16_t length;            // Payload length (htons)
     uint32_t msg_id;            // Monotonic message identifier (htonl)
-    uint32_t seq_num;           // Chunk sequence idex: 0 .. total_chunks - 1 (htonl)
+    uint32_t seq_num;           // Chunk sequence index: 0 .. total_chunks - 1 (htonl)
     uint32_t total_chunks;      // Total chunk count for message (htonl)
     char payload[CC_CHUNK_SIZE];
 };
@@ -62,7 +62,7 @@ struct __attribute__((packed)) mm_ack_pkt {
     char magic[MM_MAGIC_LEN];   // "MMND"
     uint8_t pkt_type;           // PKT_TYPE_ACK
     uint8_t reserved;
-    uint32_t msg_id;            // Matchig message identifier (htonl)
+    uint32_t msg_id;            // Matching message identifier (htonl)
     uint32_t ack_seq_num;       // Acknowledged chunk sequence index (htonl)
 };
 

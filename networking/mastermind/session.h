@@ -9,7 +9,7 @@ typedef enum {
     GAME_RESULT_ERROR           // Fatal system or socket error   
 } game_result_t;
 
-// Mastermind: sets secret code, receives quesses, returns feedback, reveals secret upon finish
+// Mastermind: sets secret code, receives guesses, returns feedback, reveals secret upon finish
 game_result_t play_as_mastermind(int game_sock, const char *peer_name);
 
 // Codebreaker: display blank board, inputs guesses, receives feedback, reveals secret upon finish

@@ -380,7 +380,7 @@ copyout(pagetable_t pagetable, uint64 psz, uint64 dstva, char *src, uint64 len)
       if (new_page == 0)
         return -1; // Failed to allocate memory
 
-      // Coppy data from the old shared page to the new isolated page
+      // Copy data from the old shared page to the new isolated page
       memmove(new_page, (char *)pa0, PGSIZE);
 
       // Update PTE flags: clear CoW, set Writable

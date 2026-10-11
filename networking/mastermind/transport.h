@@ -11,7 +11,7 @@ void transport_set_cost_cutting(bool enabled);
 // Returns true if cost cutting mode is active and datagrams are being used instead of TCP
 bool transport_is_cost_cutting(void);
 
-// Resets internal message identifiers and reciever state counters between game sessions
+// Resets internal message identifiers and receiver state counters between game sessions
 void transport_reset_session(void);
 
 // Sends exactly len bytes over the socket descriptor. Handles partial writes, EINTR, and EAGAIN.

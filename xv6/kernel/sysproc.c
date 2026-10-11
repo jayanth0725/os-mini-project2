@@ -142,7 +142,7 @@ sys_sigreturn(void)
 {
   struct proc *p = myproc();
 
-  // Restore the orginal user registers and program counter
+  // Restore the original user registers and program counter
   memmove(p->trapframe, p->alarm_tf, sizeof(struct trapframe));
 
   // Allow subsequent alarms to trigger

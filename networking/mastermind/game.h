@@ -26,10 +26,10 @@ void game_init(struct game_board *board, bool is_mastermind, const char *secret)
 // Sequence validation: verifies length is strictly 5 and characters are digits '0'-'9'
 bool game_validate_sequence(const char *seq);
 
-// Feedback validation: verifies length is strictly and characters a re 'x', 'o', or '-'
+// Feedback validation: verifies length is strictly 5 and characters are 'x', 'o', or '-'
 bool game_validate_feedback(const char *fb);
 
-// Computes the canonical Masterming feedback pegs ('x', 'o', '-') out-of-order. Can be used to auto-generate feedback or ensure fair play.
+// Computes the canonical Mastermind feedback pegs ('x', 'o', '-') out-of-order. Can be used to auto-generate feedback or ensure fair play.
 void game_compute_feedback(const char *secret, const char *guess, char *feedback_out);
 
 // Checks if the given feedback string matches all correct digits ('x')
