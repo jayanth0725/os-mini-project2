@@ -57,13 +57,13 @@ mastermind [--cost-cutting] [--log]
 
 #### Design
 
-- `mastermind.c`: Entry point and top-level execution. Parses CLI flags (`--cost-cuttng`, `--log`), manages overall application state, non-blocking multiplexed I/O (`poll`), and switches between discovery mode and gameplay matches.
+- `mastermind.c`: Entry point and top-level execution. Parses CLI flags (`--cost-cutting`, `--log`), manages overall application state, non-blocking multiplexed I/O (`poll`), and switches between discovery mode and gameplay matches.
 
 - `discovery.c`/`discovery.h`: Manages LAN UDP peer broadcast announcements, dynamic rendering of the peer status table, and timestamp-based peer eviction.
 
 - `challenge.c`/`challenge.h`: TCP listener configuration and two-way TCP match negotiation handshake (`initiate_challenge`, `handle_incoming_challenge`) with timeout controls.
 
-- `challenge_udp.c`/`challeng_udp.h`: Datagram listener and handshake implementation for `--cost-cutting` mode using connected UDP sockets.
+- `challenge_udp.c`/`challenge_udp.h`: Datagram listener and handshake implementation for `--cost-cutting` mode using connected UDP sockets.
 
 - `session.c`/`session.h`: High-level match turn execution (`play_as_mastermind`, `play_as_codebreaker`), terminal prompts, fair-play validation, and sequence revelation.
 
@@ -73,7 +73,7 @@ mastermind [--cost-cutting] [--log]
 
 - `logger.c`/`logger.h`: Microsecond-resolution timestamped logging to `log.txt` with dynamic source/destination socket pair tracking and stream flushing.
 
-- `terminal.c`/`terminal.h`: Non-canonical raw mode toggling, `tcflush` buffer draining, montonic timing utilities, and signal handlers (`SIGINT`, `SIGTERM`) for terminal state recovery.
+- `terminal.c`/`terminal.h`: Non-canonical raw mode toggling, `tcflush` buffer draining, monotonic timing utilities, and signal handlers (`SIGINT`, `SIGTERM`) for terminal state recovery.
 
 - `protocol.h`: Shared packet structures, magic identifiers, verbs, buffer dimensions and protocol constants.
 
@@ -81,7 +81,7 @@ mastermind [--cost-cutting] [--log]
 
 - Magic Identifier: 4-byte constant `"MMND"` (`MM_MAGIC`).
 
-- Broadcast Payload Layout: Packed structure `struct mm_broadcst_pkt` containing:
+- Broadcast Payload Layout: Packed structure `struct mm_broadcast_pkt` containing:
     - `char magic[4]` (`"MMND"`).
 
     - `char player_name[32]` (null-terminated string).
@@ -90,9 +90,11 @@ mastermind [--cost-cutting] [--log]
 
 - IP Resolution: Peer IP addresses are extracted directly from the incoming datagram packet metadata via `recvfrom()` source socket address (`struct sockaddr_in` and `inet_ntop`), never from the payload itself.
 
+- Self/Loopback Packet Filtering: Broadcast datagrams looped back to the sending machine are filtered out by matching both the player name and the listener port (`strcmp(pkt.player_name, my_name) == 0 && peer_listen_port == my_listen_port`). Because each local instance binds to an ephemeral/unique listener port (`8000 + (getpid() % 1000)`), this allows multiple game instances running concurrently on separate terminals of the same machine to discover each other while ignoring their own broadcast echoes.
+
 #### Message verbs
 
-- `CHALLENGE\n` (`MSG_CHALLENGE`): Sent by the challenger to the oponent's listening port to propose a match.
+- `CHALLENGE\n` (`MSG_CHALLENGE`): Sent by the challenger to the opponent's listening port to propose a match.
 
 - `ACCEPT\n` (`MSG_ACCEPT`): Sent back by the challenged player to agree to the game and establish match roles (Challenger = Mastermind, Acceptor = Codebreaker).
 
@@ -107,7 +109,7 @@ mastermind [--cost-cutting] [--log]
 #### Reliable transfer over UDP (`--cost-cutting`)
 
 - Packet Structs:
-    - `struct mm_data_pkt`: Contains `magic` (`"MMND"`), `pkt_type` (`PKT_TYPE_DATA`), `length`, `msg_id`, sequence numer (`seq_num`), total chunk count (`total_chunks`), and fixed 4-byte payload `char payload[4]`.
+    - `struct mm_data_pkt`: Contains `magic` (`"MMND"`), `pkt_type` (`PKT_TYPE_DATA`), `length`, `msg_id`, sequence number (`seq_num`), total chunk count (`total_chunks`), and fixed 4-byte payload `char payload[4]`.
     
     - `struct mm_ack_pkt`: Contains `magic`, `pkt_type` (`PKT_TYPE_ACK`), `msg_id`, and `ack_seq_num`.
 
@@ -139,6 +141,8 @@ none
 - The peer terminal supports standard ANSI 8-colour escape codes for coloured peg display.
 
 - System clock monotonic timer (`CLOCK_MONOTONIC`) is available for sub-second interval arithmetic.
+
+- Self/Loopback Packet Filtering: Broadcast datagrams from self are filtered using `(strcmp(pkt.player_name, my_name) == 0 && peer_listen_port == my_listen_port)`. It is assumed that two concurrent instances running locally on the same host bind to distinct listener ports (`8000 + (getpid() % 1000)`), and that two distinct remote players across a LAN will not simultaneously share both identical player names and identical listener port numbers.
 
 #### Known bugs
 
@@ -177,7 +181,7 @@ usertests -q
 - Page duplication:
     - When a process attempts to write to a CoW page, hardware generates a store page fault (`scause == 15`) handled in `kernel/trap.c`.
 
-    - The handler verifies that `fault_va < p->sz` and that the corresponding page tabe entry contains `PTE_V`, `PTE_U`, and `PTE_COW`.
+    - The handler verifies that `fault_va < p->sz` and that the corresponding page table entry contains `PTE_V`, `PTE_U`, and `PTE_COW`.
 
     - If valid, a new physical page is allocated using `kalloc()`, data is duplicated from the old physical page using `memmove()`, the PTE is remapped to the new page with `PTE_W` enabled and `PTE_COW` cleared, and `kfree()` is invoked on the old physical address to decrement its reference count.
 
@@ -198,13 +202,13 @@ usertests -q
 
 - State restoration: When the handler completes and invokes `sys_sigreturn()`, the kernel copies the saved register state from `p->alarm_tf` back into `p->trapframe` using `memmove()`. The function returns `p->trapframe->a0` so the syscall dispatcher in `kernel/syscall.c` preserves the restored `a0` return register rather than clobbering it.
 
-- Re-entrancy protection: In `kernel/trap.c`, upon receiving a timer interrupt (`which_dev == 2`), the kernel checks that `p->alarm_interval > 0` and `p->alarm_running == 0`. When `p->ticks_elapsed` reaches `p->alarm_interval`, the trapframe is backed up, `p->alarm_running` is set to 1, and `p->trapfram->epc` is redirected to `p->handler_addr`. Subsequent timer ticks will not re-trigger the alarm until `sys_sigreturn()` clears `p->alarm_running` back to 0.
+- Re-entrancy protection: In `kernel/trap.c`, upon receiving a timer interrupt (`which_dev == 2`), the kernel checks that `p->alarm_interval > 0` and `p->alarm_running == 0`. When `p->ticks_elapsed` reaches `p->alarm_interval`, the trapframe is backed up, `p->alarm_running` is set to 1, and `p->trapframe->epc` is redirected to `p->handler_addr`. Subsequent timer ticks will not re-trigger the alarm until `sys_sigreturn()` clears `p->alarm_running` back to 0.
 
 ### Assumptions
 
 - Physical memory allocations remain bounded within `PHYSTOP`.
 
-- User virtual memeory address passed into `sigalarm` and page fault handlers do not exceed `MAXVA`.
+- User virtual memory address passed into `sigalarm` and page fault handlers do not exceed `MAXVA`.
 
 ### Known bugs
 
